@@ -3,7 +3,7 @@
 # biobubble.sh：biobubble 工具箱的主脚本，管理 scripts/ 里的安装和配置脚本。
 #
 # 新机器上安装（只需 bash 和 curl）：
-#   bash <(curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/biobubble.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubble.sh)
 #   在末尾加脚本名，装好后直接运行它，例如末尾加 micromamba。
 #
 # 用法：
@@ -11,15 +11,19 @@
 #   biobubble help             列出所有脚本
 #   biobubble <脚本> [参数]    运行 scripts/<脚本>.sh，参数原样传给它
 #   biobubble help <脚本>      显示脚本开头的说明
+#   biobubble uninstall <脚本> 卸载这个脚本装的东西
 #   biobubble update           更新工具箱
 #
 # 新增脚本：把 <名字>.sh 放进 scripts/，开头写一行“# 说明：一句话”。
+# 支持卸载的脚本再写一行“# 卸载：一句话”，并处理 --uninstall 参数。
 #
 # 可用环境变量覆盖的设置：
 #   BB_REPO    GitHub 仓库，格式为 用户名/仓库名
 #   BB_BRANCH  分支，默认 main
 #   BB_HOME    安装目录，默认 ~/.local/share/biobubble
 #   BIN_DIR    biobubble 命令所在目录，默认 ~/.local/bin
+#   BB_GIT     git clone 的地址，默认由 BB_REPO 拼出，换用镜像时覆盖
+#   BB_TARBALL 压缩包的地址，默认由 BB_REPO 和 BB_BRANCH 拼出，换用镜像时覆盖
 #   NO_COLOR   设置为任意值时，菜单不显示颜色
 #
 # 只用 bash 3.2 支持的写法，新 Mac 上也能直接运行。
@@ -31,30 +35,34 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "# 错误：本脚本要用 bash 运行" >&2; exit 1; }
 set -euo pipefail
 
-BB_REPO="${BB_REPO:-OWNER/REPO}"
+BB_REPO="${BB_REPO:-BitHolly/biobox}"
 BB_BRANCH="${BB_BRANCH:-main}"
 BB_HOME="${BB_HOME:-$HOME/.local/share/biobubble}"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 BB_GIT="${BB_GIT:-https://github.com/$BB_REPO.git}"
 BB_TARBALL="${BB_TARBALL:-https://github.com/$BB_REPO/archive/refs/heads/$BB_BRANCH.tar.gz}"
 
-msg()  { printf '# %s\n' "$*"; }
-warn() { printf '# 注意：%s\n' "$*" >&2; }
-die()  { printf '# 错误：%s\n' "$*" >&2; exit 1; }
-
-# 菜单颜色。输出不是终端或设置了 NO_COLOR 时不用颜色，免得日志里出现控制字符。
+# 颜色只在终端里用，设置 NO_COLOR 时关闭，免得日志里出现控制字符。
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
-  C_LOGO=$'\033[94m' C_LINE=$'\033[36m' C_BOLD=$'\033[1m' C_DIM=$'\033[2m' C_OFF=$'\033[0m'
+  C_LOGO=$'\033[94m' C_LINE=$'\033[36m' C_BOLD=$'\033[1m' C_DIM=$'\033[2m'
+  C_WARN=$'\033[33m' C_ERR=$'\033[1;31m' C_OFF=$'\033[0m'
 else
-  C_LOGO="" C_LINE="" C_BOLD="" C_DIM="" C_OFF=""
+  C_LOGO="" C_LINE="" C_BOLD="" C_DIM="" C_WARN="" C_ERR="" C_OFF=""
 fi
+
+msg()  { printf '# %s\n' "$*"; }
+warn() { printf '%s# 注意：%s%s\n' "$C_WARN" "$*" "$C_OFF" >&2; }
+die()  { printf '%s# 错误：%s%s\n' "$C_ERR" "$*" "$C_OFF" >&2; exit 1; }
 
 # 安装和更新 ----
 
 # 找到本脚本所在的目录。
 # 通过 ~/.local/bin/biobubble 这类链接调用时，顺着链接找到真实位置。
+# 从 curl 运行时没有脚本文件：curl | bash 时 BASH_SOURCE 是空的，
+# bash <(curl ...) 时它是一个管道。这两种情况都返回失败，由 main 转去安装。
 find_root() {
-  local src="${BASH_SOURCE[0]}" dir
+  local src="${BASH_SOURCE[0]:-}" dir
+  [ -f "$src" ] || return 1
   while [ -L "$src" ]; do
     dir="$(cd -P "$(dirname "$src")" && pwd)"
     src="$(readlink "$src")"
@@ -72,22 +80,25 @@ has_git() {
 
 # 把工具箱下载到目录 $1。
 # 优先用 git clone，以后能 git pull 更新；没有 git 时下载压缩包。
+# 失败时删掉下载到一半的目录。
 fetch() {
-  [ "$BB_REPO" != OWNER/REPO ] || die "还没有设置 GitHub 仓库，修改脚本开头的 BB_REPO 后再运行"
   if has_git; then
-    git clone -q --depth 1 -b "$BB_BRANCH" "$BB_GIT" "$1" || die "git clone 失败：$BB_GIT"
+    git clone -q --depth 1 -b "$BB_BRANCH" "$BB_GIT" "$1" \
+      || { rm -rf "$1"; die "git clone 失败：$BB_GIT"; }
   else
     mkdir -p "$1"
     curl -fsSL --retry 3 "$BB_TARBALL" | tar -xz --strip-components 1 -C "$1" \
-      || die "下载失败，检查网络能否访问 $BB_TARBALL"
+      || { rm -rf "$1"; die "下载失败，检查网络能否访问 $BB_TARBALL"; }
   fi
 }
 
 # 从 curl 运行时安装自己：装到 BB_HOME，建 biobubble 命令，再把参数交给装好的脚本。
 install_self() {
   if [ -d "$BB_HOME/scripts" ]; then
-    msg "已安装在 $BB_HOME，改为更新"
+    msg "已安装在 ${BB_HOME}，改为更新"
     bash "$BB_HOME/biobubble.sh" update
+  elif [ -e "$BB_HOME" ]; then
+    die "$BB_HOME 已存在，但里面不是工具箱。确认不再需要后删除它，或用 BB_HOME 换一个目录"
   else
     msg "安装到 $BB_HOME"
     mkdir -p "$(dirname "$BB_HOME")"
@@ -96,10 +107,10 @@ install_self() {
   fi
   mkdir -p "$BIN_DIR"
   ln -sf "$BB_HOME/biobubble.sh" "$BIN_DIR/biobubble"
-  msg "已建命令 $BIN_DIR/biobubble"
+  msg "已建立命令：$BIN_DIR/biobubble"
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
-    *) warn "$BIN_DIR 还不在 PATH 里，暂时用完整路径运行。运行 micromamba 脚本后，新开终端即可直接用 biobubble" ;;
+    *) warn "$BIN_DIR 还不在 PATH 里，暂时用完整路径运行。运行 micromamba 或 miniconda 脚本后，新开终端即可直接用 biobubble" ;;
   esac
   echo
   exec bash "$BB_HOME/biobubble.sh" "$@"
@@ -108,8 +119,9 @@ install_self() {
 update() {
   if [ -d "$ROOT/.git" ]; then
     git -C "$ROOT" pull -q --ff-only || die "git pull 失败，到 $ROOT 里运行 git status 查看原因"
-  elif [ "$ROOT" = "$BB_HOME" ]; then
+  elif [ "$ROOT" -ef "$BB_HOME" ]; then
     # 压缩包安装的没有 git，下载新版后整体替换。
+    # 用 -ef 比较：ROOT 是解析过链接的路径，BB_HOME 的路径里可能有链接。
     # 用改名替换，正在运行的旧脚本读的仍是原来的文件。
     fetch "$ROOT.new.$$"
     mv "$ROOT" "$ROOT.old.$$"
@@ -123,33 +135,41 @@ update() {
 
 # 列出和显示脚本 ----
 
-# 取脚本开头“# 说明：”那一行的内容，读到就停（q）。
+# 取脚本开头“# 字段：”那一行的内容，如 field 说明 xxx.sh，读到就停（q）。
 # 不用 | head：head 提前退出时 sed 会收到 SIGPIPE，在 pipefail 下整条命令算失败。
-describe() { sed -n '/^# 说明：/{s/^# 说明：//;p;q;}' "$1"; }
+field() { sed -n "/^# $1：/{s/^# $1：//;p;q;}" "$2"; }
 
 list() {
   local f
-  echo "用法：biobubble <脚本> [参数]，biobubble help <脚本>，biobubble update"
+  echo "用法："
+  echo "  biobubble <脚本> [参数]      运行脚本"
+  echo "  biobubble help <脚本>        查看脚本说明"
+  echo "  biobubble uninstall <脚本>   卸载"
+  echo "  biobubble update             更新工具箱"
   echo
   echo "可用脚本："
   for f in "$ROOT"/scripts/*.sh; do
     [ -f "$f" ] || continue
-    printf '  %-16s %s\n' "$(basename "$f" .sh)" "$(describe "$f")"
+    printf '  %-16s %s\n' "$(basename "$f" .sh)" "$(field 说明 "$f")"
   done
 }
 
 script_path() {
   local name="${1%.sh}"
   case "$name" in "" | */*) die "脚本名不合法：$1" ;; esac
-  [ -f "$ROOT/scripts/$name.sh" ] || die "没有这个脚本：$name。运行 biobubble 查看可用脚本"
+  [ -f "$ROOT/scripts/$name.sh" ] || die "没有这个脚本：${name}。运行 biobubble 查看可用脚本"
   echo "$ROOT/scripts/$name.sh"
 }
 
 # 显示脚本开头的整段注释，跳过 #! 那一行。
+# 路径先存进变量：写成 awk ... "$(script_path "$1")" 时，脚本不存在也不会停下，
+# awk 拿到空文件名，会一直等键盘输入。
 show_help() {
+  local f
+  f="$(script_path "$1")"
   awk 'NR == 1 && /^#!/ { next }
        /^#/ { sub(/^# ?/, ""); print; next }
-       { exit }' "$(script_path "$1")"
+       { exit }' "$f"
 }
 
 # 交互菜单 ----
@@ -176,7 +196,39 @@ pause() { echo; read -r -p "  按回车键返回菜单" _ || true; }
 
 # 版本取自 git 的最新提交。压缩包安装的没有 git 信息，不显示版本。
 version() {
-  [ -d "$ROOT/.git" ] && git -C "$ROOT" log -1 --format='%h  %cd' --date=short 2>/dev/null || true
+  [ -d "$ROOT/.git" ] || return 0
+  git -C "$ROOT" log -1 --format='版本 %h（%cd）' --date=short 2>/dev/null || true
+}
+
+# 判断 $1 是不是 1 到 $2 之间的编号。
+# 只接受不以 0 开头的 1～3 位数字：08 这样的写法在数组下标里会被当成八进制数而报错。
+is_choice() { [[ "$1" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$1" -le "$2" ]; }
+
+# 卸载的二级菜单，只列出开头写了“# 卸载：”的脚本。
+uninstall_menu() {
+  local names=() notes=() f n choice
+  for f in "$ROOT"/scripts/*.sh; do
+    [ -f "$f" ] || continue
+    [ -n "$(field 卸载 "$f")" ] || continue
+    names+=("$(basename "$f" .sh)")
+    notes+=("$(field 卸载 "$f")")
+  done
+  echo; line
+  printf '  %s选择要卸载的软件%s\n' "$C_BOLD" "$C_OFF"
+  line; echo
+  for ((n = 0; n < ${#names[@]}; n++)); do
+    printf '  [%d] %-14s %s\n' $((n + 1)) "${names[n]}" "${notes[n]}"
+  done
+  echo "  [0] 返回"
+  echo
+  read -r -p "  输入选项：" choice || return 0
+  [ "$choice" = 0 ] && return 0
+  if is_choice "$choice" ${#names[@]}; then
+    bash "$ROOT/scripts/${names[choice - 1]}.sh" --uninstall || warn "${names[choice - 1]} 卸载没有完成"
+  else
+    warn "没有这个选项：$choice"
+  fi
+  pause
 }
 
 menu() {
@@ -184,13 +236,13 @@ menu() {
   for f in "$ROOT"/scripts/*.sh; do
     [ -f "$f" ] || continue
     names+=("$(basename "$f" .sh)")
-    descs+=("$(describe "$f")")
+    descs+=("$(field 说明 "$f")")
   done
 
   while true; do
     printf '\033[2J\033[H'
     banner
-    printf '%s生信工作环境部署工具%s  %s%s%s\n\n' "$C_BOLD$C_LOGO" "$C_OFF" "$C_DIM" "$(version)" "$C_OFF"
+    printf '%s生信工作环境部署工具%s %s%s%s\n\n' "$C_BOLD$C_LOGO" "$C_OFF" "$C_DIM" "$(version)" "$C_OFF"
     line
     printf '  %s选择要运行的脚本%s\n' "$C_BOLD" "$C_OFF"
     line
@@ -199,6 +251,7 @@ menu() {
       printf '  [%d] %-14s %s\n' $((n + 1)) "${names[n]}" "${descs[n]}"
     done
     echo
+    echo "  [x] 卸载"
     echo "  [u] 更新工具箱"
     echo "  [0] 退出"
     echo
@@ -206,14 +259,22 @@ menu() {
 
     case "$choice" in
       0 | q) exit 0 ;;
-      u) ( update ) || true; pause ;;
+      x) uninstall_menu ;;
+      u)
+        # update 放在子 shell 里，失败时只退出子 shell，菜单还在。
+        # 更新成功后重新启动，菜单才用得上新版的代码和脚本列表。
+        if ( update ); then
+          pause
+          exec bash "$ROOT/biobubble.sh"
+        fi
+        pause ;;
       *)
-        if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le ${#names[@]} ]; then
+        if is_choice "$choice" ${#names[@]}; then
           n="${names[choice - 1]}"
           echo; line; show_help "$n"; line; echo
           read -r -p "  运行 $n 吗？[y/N] " answer || answer=""
           case "$answer" in
-            y | Y) bash "$ROOT/scripts/$n.sh" || warn "$n 出错退出" ;;
+            y | Y) bash "$ROOT/scripts/$n.sh" || warn "$n 没有正常结束" ;;
             *) echo "  已取消" ;;
           esac
         else
@@ -228,7 +289,7 @@ menu() {
 
 main() {
   ROOT="$(find_root || true)"
-  if [ ! -d "$ROOT/scripts" ]; then
+  if [ -z "$ROOT" ] || [ ! -d "$ROOT/scripts" ]; then
     install_self "$@"
   fi
   case "${1:-}" in
@@ -239,6 +300,12 @@ main() {
     help | -h | --help)
       if [ $# -ge 2 ]; then show_help "$2"; else list; fi ;;
     update) update ;;
+    uninstall)
+      [ $# -ge 2 ] || die "指定要卸载的脚本，例如：biobubble uninstall micromamba"
+      local s
+      s="$(script_path "$2")"
+      [ -n "$(field 卸载 "$s")" ] || die "$2 不支持卸载"
+      exec bash "$s" --uninstall ;;
     *)
       local f
       f="$(script_path "$1")"
