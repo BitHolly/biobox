@@ -1,20 +1,20 @@
 # biobubble 工具箱
 
-biobubble 工具箱用一个命令 `biobubble` 管理电脑上常用工具的安装和配置脚本，例如部署 micromamba。它支持 Apple 芯片的 Mac、WSL 和 Linux 服务器，新机器上只需要 bash 和 curl。
+biobubble 工具箱用一个命令 `biobubble` 管理电脑上常用工具的安装和配置脚本，例如部署 micromamba 或 Miniconda。它支持 Apple 芯片的 Mac、WSL 和 Linux 服务器，新机器上只需要 bash 和 curl。
 
 ## 安装
 
 在新机器上运行：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/biobubble.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubble.sh)
 ```
 
-`OWNER/REPO` 是工具箱所在的 GitHub 仓库，和 `biobubble.sh` 开头的 `BB_REPO` 一致。在命令末尾加上脚本名，装好后会直接运行这个脚本，例如在末尾加 `micromamba`。
+地址里的 `BitHolly/biobox` 是工具箱的 GitHub 仓库，对应 `biobubble.sh` 开头的 `BB_REPO`。在命令末尾加上脚本名，装好后会直接运行这个脚本，例如在末尾加 `micromamba`。
 
 工具箱装在 `~/.local/share/biobubble/`，命令是指向 `biobubble.sh` 的链接 `~/.local/bin/biobubble`，安装不需要 sudo。机器上有 git 时用 `git clone` 安装；没有 git 时下载压缩包，因为新 Mac 在装命令行工具之前没有可用的 git。
 
-`~/.local/bin` 不在 PATH 里时，先用完整路径 `~/.local/bin/biobubble` 运行。运行一次 `micromamba` 脚本后，它会把这个目录加进 PATH，新开终端即可直接用 `biobubble`。
+`~/.local/bin` 不在 PATH 里时，先用完整路径 `~/.local/bin/biobubble` 运行。运行一次 `micromamba` 或 `miniconda` 脚本后，它会把这个目录加进 PATH，新开终端即可直接用 `biobubble`。
 
 ## 常用命令
 
@@ -24,7 +24,32 @@ bash <(curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/biobubble.sh
 | `biobubble help` | 列出所有脚本 |
 | `biobubble <脚本> [参数]` | 运行 `scripts/<脚本>.sh`，参数原样传给脚本 |
 | `biobubble help <脚本>` | 显示脚本开头的说明和可设置的环境变量 |
+| `biobubble uninstall <脚本>` | 卸载这个脚本装的东西，菜单里对应“[x] 卸载”。目前 `micromamba` 和 `miniconda` 支持，会删除全部环境，要输入 `yes` 确认 |
 | `biobubble update` | 更新工具箱：git 安装的运行 `git pull`，压缩包安装的重新下载 |
+
+## 现有脚本
+
+工具箱目前有 3 个脚本：
+
+| 脚本 | 说明 |
+| --- | --- |
+| `micromamba` | 部署 micromamba 工作环境，不创建分析环境 |
+| `miniconda` | 部署 Miniconda 工作环境，不创建分析环境 |
+| `mirror` | 切换 conda 镜像，可选官方地址、清华镜像和北大镜像 |
+
+`micromamba` 和 `miniconda` 两个部署脚本除了安装软件，还会改动终端的设置：
+
+- 在 `~/.condarc` 里设置 conda-forge 和 bioconda 两个 channel，优先级为 strict。
+- 系统 bash 低于 5 时，从 conda-forge 安装新版 bash，并建立链接 `~/.local/bin/bash`。
+- 登录 shell 不是 bash 时，用 `chsh` 改成 bash，要输入登录密码。不想改时设置 `CHANGE_SHELL=no`。
+- 把 micromamba 或 conda 的初始化代码写进 `~/.bash_profile` 或 `~/.bashrc`。
+- 生成 `~/.biobubble.sh`，并在 `~/.bashrc` 里加一行来读取它。这个文件把 `~/.local/bin` 放到 PATH 最前面，设置提示符和 `ll` 别名，并让 `rm`、`mv`、`cp` 在删除或覆盖文件前先询问。
+
+每次运行部署脚本都会重写 `~/.biobubble.sh`，个人设置写在 `~/.biobubble.local.sh` 里。
+
+在国内下载 conda 软件包慢时，用 `mirror` 脚本切换到清华或北大镜像，例如 `biobubble mirror tuna`；切回官方地址用 `biobubble mirror official`。它按官方文档改写 `~/.condarc`，micromamba 和 Miniconda 的 conda 都会读这个文件，所以两者共用同一套镜像设置。`mirror` 会重写整个 `~/.condarc`，文件里的其他设置不会保留；第一次重写前，原文件备份为 `~/.condarc.bak`。
+
+`miniconda` 脚本按 Anaconda 官方的静默安装步骤安装 Miniconda，只用 conda-forge 和 bioconda 两个 channel，去掉了安装包自带的 defaults。打开终端时不自动进入 base 环境，用 `conda activate <环境名>` 进入。系统 bash 低于 5 时，新版 bash 装在单独的 `bash` 环境里，不改动 base。
 
 ## 新增脚本
 
@@ -36,12 +61,17 @@ bash <(curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/biobubble.sh
 # 说明：一句话说明这个脚本做什么
 ```
 
-`biobubble` 列出脚本时读取“说明”这一行，`biobubble help` 显示开头的整段注释。提交并推送到 GitHub 后，各台机器运行 `biobubble update` 就能用上新脚本。
+`biobubble` 列出脚本时读取“说明”这一行，`biobubble help <脚本>` 显示开头的整段注释。
+
+支持卸载的脚本再写一行 `# 卸载：一句话`，并处理 `--uninstall` 参数。`biobubble uninstall` 和菜单里的“[x] 卸载”只认写了这一行的脚本。
+
+提交并推送到 GitHub 后，各台机器运行 `biobubble update` 就能用上新脚本。
 
 ## 编写约定
 
 - 每个脚本都能单独运行，不依赖 `biobubble.sh`。
 - 能调整的设置放在脚本开头，用环境变量覆盖，例如 `MAMBA_ROOT=~/mm biobubble micromamba`。
 - 脚本要能反复运行：装过的跳过，已经写入的配置不重复写入。
-- 输出统一用 `msg`、`warn` 和 `die` 三个函数，写法照 `scripts/micromamba.sh`。
+- 输出统一用 `msg`、`step`、`warn` 和 `die` 这 4 个函数，写法照 `scripts/micromamba.sh`。
+- 不认识的参数要报错退出，不能当成没有参数继续运行。
 - `biobubble.sh` 只用 bash 3.2 支持的写法，因为新 Mac 自带的 bash 是 3.2。
