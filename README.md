@@ -20,7 +20,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/main/biobubble.sh
 
 | 命令 | 作用 |
 | --- | --- |
-| `biobubble` | 列出所有脚本 |
+| `biobubble` | 在终端里打开菜单，选编号运行脚本；输出到管道时只列出脚本 |
+| `biobubble help` | 列出所有脚本 |
 | `biobubble <脚本> [参数]` | 运行 `scripts/<脚本>.sh`，参数原样传给脚本 |
 | `biobubble help <脚本>` | 显示脚本开头的说明和可设置的环境变量 |
 | `biobubble update` | 更新工具箱：git 安装的运行 `git pull`，压缩包安装的重新下载 |
