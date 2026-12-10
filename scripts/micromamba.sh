@@ -3,21 +3,19 @@
 # 说明：部署 micromamba 工作环境（不创建分析环境）
 # 卸载：删除 micromamba 程序、全部环境和 bash 里的初始化代码
 #
-# micromamba.sh：为 biobubble 部署 micromamba 工作环境。
-#
-# 适用于 macOS（M 芯片）、Windows WSL 和 Linux 服务器。
-# 只安装和配置 micromamba，不创建分析环境，各组学的环境另行部署。
-# 系统 bash 低于 5（如 macOS 自带的 3.2）时，另从 conda-forge 安装新版 bash。
+# 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux。
+# 系统 bash 低于 5 时，从 conda-forge 安装新版 bash。
 #
 # 用法：
 #   bash micromamba.sh               安装和配置
-#   bash micromamba.sh --uninstall   卸载，要在终端里输入 yes 确认
+#   bash micromamba.sh --uninstall   卸载，需输入 yes 确认
+#   bash micromamba.sh --status      检查是否已安装，退出码 0 表示已安装
 #
-# 可用环境变量覆盖的设置：
-#   BIN_DIR       micromamba 程序存放的目录，默认 ~/.local/bin
+# 环境变量：
+#   BIN_DIR       micromamba 程序所在目录，默认 ~/.local/bin
 #   MAMBA_ROOT    环境和包缓存的根目录，默认 ~/micromamba
-#   MM_VERSION    指定 micromamba 版本（如 2.10.0-0），默认最新版
-#   CHANGE_SHELL  登录 shell 不是 bash 时是否改成 bash，默认 yes
+#   MM_VERSION    micromamba 版本，如 2.10.0-0，默认最新版
+#   CHANGE_SHELL  登录 shell 不是 bash 时是否改为 bash，默认 yes
 #
 
 # 0. 确认用 bash 运行 ----
@@ -62,28 +60,38 @@ append_once() {
   grep -qxF "$line" "$file" || printf '\n%s\n' "$line" >> "$file"
 }
 
+# 检查装没装 ----
+
+# 程序、根目录和初始化代码，有一样就算已安装。--status 和卸载都用它判断。
+# 初始化代码可能在 ~/.bash_profile（macOS）或 ~/.bashrc（Linux）里，找到的文件记在 INIT_FILES。
+installed() {
+  local f
+  INIT_FILES=""
+  for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
+    if grep -q '>>> mamba initialize >>>' "$f" 2>/dev/null; then INIT_FILES="$INIT_FILES $f"; fi
+  done
+  [ -e "$MM" ] || [ -d "$MAMBA_ROOT" ] || [ -n "$INIT_FILES" ]
+}
+
 # 卸载 ----
 
 # 前 4 步按 mamba 官方文档的卸载步骤（2026-12-09 读取），再撤销本脚本额外做的改动。
 # 不删 ~/.biobubble.sh：它是工具箱的终端设置，biobubble 命令的 PATH 也靠它。
 uninstall() {
-  local answer envs_txt f init_files=""
+  local answer envs_txt f
   case "$MAMBA_ROOT" in
     "" | / | "$HOME" | "$HOME/") die "MAMBA_ROOT 不能是 ${MAMBA_ROOT}，已停止卸载" ;;
   esac
   [ -t 0 ] || die "卸载会删除全部环境，只能在终端里运行并确认"
 
-  # 只列出实际存在的东西；初始化代码可能在 ~/.bash_profile（macOS）或 ~/.bashrc（Linux）里。
-  for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
-    grep -q '>>> mamba initialize >>>' "$f" 2>/dev/null && init_files="$init_files $f"
-  done
-  if [ ! -e "$MM" ] && [ ! -d "$MAMBA_ROOT" ] && [ -z "$init_files" ]; then
+  if ! installed; then
     msg "没有找到 micromamba，不用卸载"
     exit 0
   fi
 
   title "卸载 micromamba"
   printf '#\n'
+  # 只列出实际存在的东西。
   msg "将删除："
   [ -e "$MM" ] && msg "   程序：$MM"
   if [ -d "$MAMBA_ROOT" ]; then
@@ -93,7 +101,7 @@ uninstall() {
   if [ -n "$(ls "$MAMBA_ROOT/envs" 2>/dev/null)" ]; then
     msg "   环境：$(ls "$MAMBA_ROOT/envs" | tr '\n' ' ')"
   fi
-  [ -n "$init_files" ] && msg "   初始化代码：${init_files# }"
+  [ -n "$INIT_FILES" ] && msg "   初始化代码：${INIT_FILES# }"
   read -r -p "# 确认卸载，输入 yes：" answer || answer=""
   if [ "$answer" != yes ]; then
     msg "已取消，没有删除任何东西"
@@ -105,7 +113,7 @@ uninstall() {
     "$MM" shell deinit -s bash -r "$MAMBA_ROOT" > /dev/null
   else
     # 程序已经不在，用不了官方的 deinit，就照它的做法删掉标记之间的代码块。
-    for f in $init_files; do
+    for f in $INIT_FILES; do
       sed '/^# >>> mamba initialize >>>$/,/^# <<< mamba initialize <<<$/d' "$f" > "$f.tmp"
       # 用 cat 写回，不用 mv：配置文件是指向别处的链接时，mv 会把链接换成普通文件。
       cat "$f.tmp" > "$f"
@@ -146,7 +154,8 @@ uninstall() {
 case "${1:-}" in
   "") ;;
   --uninstall) uninstall; exit 0 ;;
-  *) die "不认识的参数：$1。用法：bash micromamba.sh [--uninstall]" ;;
+  --status) if installed; then msg "已安装"; exit 0; else msg "未安装"; exit 1; fi ;;
+  *) die "不认识的参数：$1。用法：bash micromamba.sh [--uninstall | --status]" ;;
 esac
 
 # 1. 检查平台 ----
@@ -201,7 +210,7 @@ fi
 
 # WSL 里访问 /mnt/c 这类 Windows 磁盘慢，还会遇到权限问题，
 # 所以环境根目录必须放在 Linux 自己的目录里。
-# 只在 WSL 里检查：Linux 服务器常把数据盘挂在 /mnt 下，放在那里没有问题。
+# 只在 WSL 里检查：Linux 上常把数据盘挂在 /mnt 下，放在那里没有问题。
 if [ "$IS_WSL" = yes ]; then
   case "$MAMBA_ROOT" in
     /mnt/[a-z] | /mnt/[a-z]/*) die "MAMBA_ROOT 在 Windows 磁盘上（${MAMBA_ROOT}），改到 Linux 目录，例如 ~/micromamba" ;;

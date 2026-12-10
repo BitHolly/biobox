@@ -3,24 +3,20 @@
 # 说明：部署 Miniconda 工作环境（不创建分析环境）
 # 卸载：删除 Miniconda 安装目录、全部环境和 bash 里的初始化代码
 #
-# miniconda.sh：为 biobubble 部署 Miniconda 工作环境。
-#
-# 适用于 macOS（M 芯片）、Windows WSL 和 Linux 服务器。
-# 只安装和配置 Miniconda，不创建分析环境，各组学的环境另行部署。
-# 按 Anaconda 官方的静默安装步骤（-b -p）安装，视为同意 Miniconda 的最终用户许可协议。
-# 只用 conda-forge 和 bioconda，去掉 defaults channel，不需要接受 Anaconda 的服务条款。
-# 系统 bash 低于 5（如 macOS 自带的 3.2）时，另从 conda-forge 安装新版 bash。
-# 切换镜像用 mirror.sh，它改写的 ~/.condarc 对 conda 同样有效。
+# 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux。
+# 按 Anaconda 官方的静默方式安装，运行即视为同意 Miniconda 最终用户许可协议。
+# 系统 bash 低于 5 时，从 conda-forge 安装新版 bash。
 #
 # 用法：
 #   bash miniconda.sh               安装和配置
-#   bash miniconda.sh --uninstall   卸载，要在终端里输入 yes 确认
+#   bash miniconda.sh --uninstall   卸载，需输入 yes 确认
+#   bash miniconda.sh --status      检查是否已安装，退出码 0 表示已安装
 #
-# 可用环境变量覆盖的设置：
-#   BIN_DIR       新版 bash 链接所在的目录，默认 ~/.local/bin
-#   MC_ROOT       Miniconda 安装目录，默认 ~/miniconda3，路径里不能有空格
-#   MC_VERSION    指定安装包版本（如 py313_26.9.4-1），默认最新版
-#   CHANGE_SHELL  登录 shell 不是 bash 时是否改成 bash，默认 yes
+# 环境变量：
+#   BIN_DIR       新版 bash 链接所在目录，默认 ~/.local/bin
+#   MC_ROOT       安装目录，默认 ~/miniconda3，路径不能含空格
+#   MC_VERSION    安装包版本，如 py313_26.9.4-1，默认最新版
+#   CHANGE_SHELL  登录 shell 不是 bash 时是否改为 bash，默认 yes
 #
 
 # 0. 确认用 bash 运行 ----
@@ -66,6 +62,19 @@ append_once() {
   grep -qxF "$line" "$file" || printf '\n%s\n' "$line" >> "$file"
 }
 
+# 检查装没装 ----
+
+# 安装目录和初始化代码，有一样就算已安装。--status 和卸载都用它判断。
+# 初始化代码可能在 ~/.bash_profile（macOS）或 ~/.bashrc（Linux）里，找到的文件记在 INIT_FILES。
+installed() {
+  local f
+  INIT_FILES=""
+  for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
+    if grep -q '>>> conda initialize >>>' "$f" 2>/dev/null; then INIT_FILES="$INIT_FILES $f"; fi
+  done
+  [ -d "$MC_ROOT" ] || [ -n "$INIT_FILES" ]
+}
+
 # 卸载 ----
 
 # 按 Anaconda 官方文档的卸载步骤（2026-12-10 读取）：
@@ -73,23 +82,20 @@ append_once() {
 # 不删 ~/.conda：micromamba 也在里面的 environments.txt 登记环境。
 # 不删 ~/.biobubble.sh：它是工具箱的终端设置，biobubble 命令的 PATH 也靠它。
 uninstall() {
-  local answer envs_txt f init_files="" rm_config=no log opts=(-y)
+  local answer envs_txt f rm_config=no log opts=(-y)
   case "$MC_ROOT" in
     "" | / | "$HOME" | "$HOME/") die "MC_ROOT 不能是 ${MC_ROOT}，已停止卸载" ;;
   esac
   [ -t 0 ] || die "卸载会删除全部环境，只能在终端里运行并确认"
 
-  # 只列出实际存在的东西；初始化代码可能在 ~/.bash_profile（macOS）或 ~/.bashrc（Linux）里。
-  for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
-    grep -q '>>> conda initialize >>>' "$f" 2>/dev/null && init_files="$init_files $f"
-  done
-  if [ ! -d "$MC_ROOT" ] && [ -z "$init_files" ]; then
+  if ! installed; then
     msg "没有找到 Miniconda，不用卸载"
     exit 0
   fi
 
   title "卸载 Miniconda"
   printf '#\n'
+  # 只列出实际存在的东西。
   msg "将删除："
   if [ -d "$MC_ROOT" ]; then
     msg "   安装目录：${MC_ROOT}（$(du -sh "$MC_ROOT" 2>/dev/null | awk '{print $1}')，含全部环境和软件包缓存）"
@@ -98,7 +104,7 @@ uninstall() {
   if [ -n "$(ls "$MC_ROOT/envs" 2>/dev/null)" ]; then
     msg "   环境：$(ls "$MC_ROOT/envs" | tr '\n' ' ')"
   fi
-  [ -n "$init_files" ] && msg "   初始化代码：${init_files# }"
+  [ -n "$INIT_FILES" ] && msg "   初始化代码：${INIT_FILES# }"
   read -r -p "# 确认卸载，输入 yes：" answer || answer=""
   if [ "$answer" != yes ]; then
     msg "已取消，没有删除任何东西"
@@ -131,7 +137,7 @@ uninstall() {
       "$CONDA" init --reverse --all > /dev/null
     else
       # conda 已经不在，用不了 init --reverse，就照它的做法删掉标记之间的代码块。
-      for f in $init_files; do
+      for f in $INIT_FILES; do
         sed '/^# >>> conda initialize >>>$/,/^# <<< conda initialize <<<$/d' "$f" > "$f.tmp"
         # 用 cat 写回，不用 mv：配置文件是指向别处的链接时，mv 会把链接换成普通文件。
         cat "$f.tmp" > "$f"
@@ -166,7 +172,8 @@ uninstall() {
 case "${1:-}" in
   "") ;;
   --uninstall) uninstall; exit 0 ;;
-  *) die "不认识的参数：$1。用法：bash miniconda.sh [--uninstall]" ;;
+  --status) if installed; then msg "已安装"; exit 0; else msg "未安装"; exit 1; fi ;;
+  *) die "不认识的参数：$1。用法：bash miniconda.sh [--uninstall | --status]" ;;
 esac
 
 # 1. 检查平台 ----
@@ -230,7 +237,7 @@ esac
 
 # WSL 里访问 /mnt/c 这类 Windows 磁盘慢，还会遇到权限问题，
 # 所以安装目录必须放在 Linux 自己的目录里。
-# 只在 WSL 里检查：Linux 服务器常把数据盘挂在 /mnt 下，放在那里没有问题。
+# 只在 WSL 里检查：Linux 上常把数据盘挂在 /mnt 下，放在那里没有问题。
 if [ "$IS_WSL" = yes ]; then
   case "$MC_ROOT" in
     /mnt/[a-z] | /mnt/[a-z]/*) die "MC_ROOT 在 Windows 磁盘上（${MC_ROOT}），改到 Linux 目录，例如 ~/miniconda3" ;;

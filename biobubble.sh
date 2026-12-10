@@ -15,7 +15,9 @@
 #   biobubble update           更新工具箱
 #
 # 新增脚本：把 <名字>.sh 放进 scripts/，开头写一行“# 说明：一句话”。
-# 支持卸载的脚本再写一行“# 卸载：一句话”，并处理 --uninstall 参数。
+# 菜单里运行脚本前，显示开头注释里除“说明”“卸载”“用法：”“环境变量：”以外的部分。
+# 支持卸载的脚本再写一行“# 卸载：一句话”，并处理 --uninstall 和 --status 参数。
+# --status 用退出码回答装没装（0 表示已安装），卸载菜单靠它把没装的显示成暗色。
 #
 # 可用环境变量覆盖的设置：
 #   BB_REPO    GitHub 仓库，格式为 用户名/仓库名
@@ -189,6 +191,22 @@ show_help() {
        { exit }' "$f"
 }
 
+# 菜单里运行脚本前显示的简介：开头注释里去掉“说明”“卸载”两行，
+# 再去掉“用法：”和“环境变量：”两段，这两段用 biobubble help <脚本> 查看。
+# 开头、结尾的空行不显示，连续的空行只显示一行。
+show_intro() {
+  local f
+  f="$(script_path "$1")"
+  awk 'NR == 1 && /^#!/ { next }
+       !/^#/ { exit }
+       { sub(/^# ?/, "") }
+       /^(说明|卸载)：/ { next }
+       /^(用法|环境变量)：$/ { skip = 1; next }
+       $0 == "" { skip = 0; if (shown) blank = 1; next }
+       skip { next }
+       { if (blank) print ""; blank = 0; shown = 1; print }' "$f"
+}
+
 # 交互菜单 ----
 
 # 字符画由 pyfiglet 的 big_money-ne 字体生成，宽 78 列，80 列的终端放得下。
@@ -222,19 +240,26 @@ version() {
 is_choice() { [[ "$1" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$1" -le "$2" ]; }
 
 # 卸载的二级菜单，只列出开头写了“# 卸载：”的脚本。
+# 装没装由脚本自己判断（--status 的退出码），没装的整行暗色。
+# 同时写出“已安装”“未安装”：关掉颜色时也看得出来。
 uninstall_menu() {
-  local names=() notes=() f n choice
+  local names=() notes=() states=() f n choice
   load_scripts
   for f in "${SCRIPTS[@]}"; do
     [ -n "$(field 卸载 "$f")" ] || continue
     names+=("$(basename "$f" .sh)")
     notes+=("$(field 卸载 "$f")")
+    if bash "$f" --status > /dev/null 2>&1; then states+=(yes); else states+=(no); fi
   done
   echo; line
   printf '  %s选择要卸载的软件%s\n' "$C_BOLD" "$C_OFF"
   line; echo
   for ((n = 0; n < ${#names[@]}; n++)); do
-    printf '  [%d] %-14s %s\n' $((n + 1)) "${names[n]}" "${notes[n]}"
+    if [ "${states[n]}" = yes ]; then
+      printf '  [%d] %-14s 已安装  %s\n' $((n + 1)) "${names[n]}" "${notes[n]}"
+    else
+      printf '  %s[%d] %-14s 未安装  %s%s\n' "$C_DIM" $((n + 1)) "${names[n]}" "${notes[n]}" "$C_OFF"
+    fi
   done
   echo "  [0] 返回"
   echo
@@ -288,7 +313,7 @@ menu() {
       *)
         if is_choice "$choice" ${#names[@]}; then
           n="${names[choice - 1]}"
-          echo; line; show_help "$n"; line; echo
+          echo; line; show_intro "$n"; line; echo
           read -r -p "  运行 $n 吗？[y/N] " answer || answer=""
           case "$answer" in
             y | Y) bash "$ROOT/scripts/$n.sh" || warn "$n 没有正常结束" ;;
