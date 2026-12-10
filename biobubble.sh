@@ -139,6 +139,23 @@ update() {
 # 不用 | head：head 提前退出时 sed 会收到 SIGPIPE，在 pipefail 下整条命令算失败。
 field() { sed -n "/^# $1：/{s/^# $1：//;p;q;}" "$2"; }
 
+# 菜单和列表里的脚本顺序：先按 FIRST 排，其余按文件名排在后面。
+FIRST="miniconda micromamba"
+
+# 按上面的顺序把 scripts/ 里的脚本路径放进数组 SCRIPTS。
+load_scripts() {
+  local name f
+  SCRIPTS=()
+  for name in $FIRST; do
+    if [ -f "$ROOT/scripts/$name.sh" ]; then SCRIPTS+=("$ROOT/scripts/$name.sh"); fi
+  done
+  for f in "$ROOT"/scripts/*.sh; do
+    [ -f "$f" ] || continue
+    case " $FIRST " in *" $(basename "$f" .sh) "*) continue ;; esac
+    SCRIPTS+=("$f")
+  done
+}
+
 list() {
   local f
   echo "用法："
@@ -148,8 +165,8 @@ list() {
   echo "  biobubble update             更新工具箱"
   echo
   echo "可用脚本："
-  for f in "$ROOT"/scripts/*.sh; do
-    [ -f "$f" ] || continue
+  load_scripts
+  for f in "${SCRIPTS[@]}"; do
     printf '  %-16s %s\n' "$(basename "$f" .sh)" "$(field 说明 "$f")"
   done
 }
@@ -207,8 +224,8 @@ is_choice() { [[ "$1" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$1" -le "$2" ]; }
 # 卸载的二级菜单，只列出开头写了“# 卸载：”的脚本。
 uninstall_menu() {
   local names=() notes=() f n choice
-  for f in "$ROOT"/scripts/*.sh; do
-    [ -f "$f" ] || continue
+  load_scripts
+  for f in "${SCRIPTS[@]}"; do
     [ -n "$(field 卸载 "$f")" ] || continue
     names+=("$(basename "$f" .sh)")
     notes+=("$(field 卸载 "$f")")
@@ -233,8 +250,8 @@ uninstall_menu() {
 
 menu() {
   local names=() descs=() f n choice answer
-  for f in "$ROOT"/scripts/*.sh; do
-    [ -f "$f" ] || continue
+  load_scripts
+  for f in "${SCRIPTS[@]}"; do
     names+=("$(basename "$f" .sh)")
     descs+=("$(field 说明 "$f")")
   done
