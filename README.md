@@ -1,6 +1,6 @@
 # biobubble 工具箱
 
-biobubble 工具箱用一个命令 `biobubble` 管理电脑上常用工具的安装和配置脚本，例如部署 micromamba 或 Miniconda。它支持 Apple 芯片的 Mac、WSL 和 Linux 服务器，新机器上只需要 bash 和 curl。
+biobubble 工具箱用一个命令 `biobubble` 管理电脑上常用工具的安装和配置脚本，例如部署 micromamba 或 Miniconda。它支持 Apple 芯片的 Mac、Windows WSL 和 Linux 服务器，新机器上只需要 bash 和 curl。
 
 ## 安装
 
@@ -62,6 +62,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubb
 ```
 
 `biobubble` 列出脚本时读取“说明”这一行，`biobubble help <脚本>` 显示开头的整段注释。
+
+在菜单里选中脚本后，运行前只显示这段注释里的简介。“说明”“卸载”两行不显示，“用法：”和“环境变量：”两段也不显示，所以运行前需要知道的事项写在这两段之外。
 
 支持卸载的脚本再写一行 `# 卸载：一句话`，并处理 `--uninstall` 和 `--status` 两个参数。`biobubble uninstall` 和菜单里的“[x] 卸载”只认写了这一行的脚本。
 

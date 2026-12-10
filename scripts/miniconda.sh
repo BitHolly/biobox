@@ -3,25 +3,20 @@
 # 说明：部署 Miniconda 工作环境（不创建分析环境）
 # 卸载：删除 Miniconda 安装目录、全部环境和 bash 里的初始化代码
 #
-# miniconda.sh：为 biobubble 部署 Miniconda 工作环境。
-#
-# 适用于 macOS（M 芯片）、Windows WSL 和 Linux 服务器。
-# 只安装和配置 Miniconda，不创建分析环境，各组学的环境另行部署。
-# 按 Anaconda 官方的静默安装步骤（-b -p）安装，视为同意 Miniconda 的最终用户许可协议。
-# 只用 conda-forge 和 bioconda，去掉 defaults channel，不需要接受 Anaconda 的服务条款。
-# 系统 bash 低于 5（如 macOS 自带的 3.2）时，另从 conda-forge 安装新版 bash。
-# 切换镜像用 mirror.sh，它改写的 ~/.condarc 对 conda 同样有效。
+# 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux 服务器。
+# 按 Anaconda 官方的静默方式安装，运行即视为同意 Miniconda 最终用户许可协议。
+# 系统 bash 低于 5 时，从 conda-forge 安装新版 bash。
 #
 # 用法：
 #   bash miniconda.sh               安装和配置
-#   bash miniconda.sh --uninstall   卸载，要在终端里输入 yes 确认
-#   bash miniconda.sh --status      检查装没装，退出码 0 表示已安装
+#   bash miniconda.sh --uninstall   卸载，需输入 yes 确认
+#   bash miniconda.sh --status      检查是否已安装，退出码 0 表示已安装
 #
-# 可用环境变量覆盖的设置：
-#   BIN_DIR       新版 bash 链接所在的目录，默认 ~/.local/bin
-#   MC_ROOT       Miniconda 安装目录，默认 ~/miniconda3，路径里不能有空格
-#   MC_VERSION    指定安装包版本（如 py313_26.9.4-1），默认最新版
-#   CHANGE_SHELL  登录 shell 不是 bash 时是否改成 bash，默认 yes
+# 环境变量：
+#   BIN_DIR       新版 bash 链接所在目录，默认 ~/.local/bin
+#   MC_ROOT       安装目录，默认 ~/miniconda3，路径不能含空格
+#   MC_VERSION    安装包版本，如 py313_26.9.4-1，默认最新版
+#   CHANGE_SHELL  登录 shell 不是 bash 时是否改为 bash，默认 yes
 #
 
 # 0. 确认用 bash 运行 ----
