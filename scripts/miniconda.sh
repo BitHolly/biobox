@@ -3,7 +3,7 @@
 # 说明：部署 Miniconda 工作环境（不创建分析环境）
 # 卸载：删除 Miniconda 安装目录、全部环境和 bash 里的初始化代码
 #
-# 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux 服务器。
+# 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux。
 # 按 Anaconda 官方的静默方式安装，运行即视为同意 Miniconda 最终用户许可协议。
 # 系统 bash 低于 5 时，从 conda-forge 安装新版 bash。
 #
@@ -237,7 +237,7 @@ esac
 
 # WSL 里访问 /mnt/c 这类 Windows 磁盘慢，还会遇到权限问题，
 # 所以安装目录必须放在 Linux 自己的目录里。
-# 只在 WSL 里检查：Linux 服务器常把数据盘挂在 /mnt 下，放在那里没有问题。
+# 只在 WSL 里检查：Linux 上常把数据盘挂在 /mnt 下，放在那里没有问题。
 if [ "$IS_WSL" = yes ]; then
   case "$MC_ROOT" in
     /mnt/[a-z] | /mnt/[a-z]/*) die "MC_ROOT 在 Windows 磁盘上（${MC_ROOT}），改到 Linux 目录，例如 ~/miniconda3" ;;
