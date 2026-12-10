@@ -24,7 +24,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubb
 | `biobubble help` | 列出所有脚本 |
 | `biobubble <脚本> [参数]` | 运行 `scripts/<脚本>.sh`，参数原样传给脚本 |
 | `biobubble help <脚本>` | 显示脚本开头的说明和可设置的环境变量 |
-| `biobubble uninstall <脚本>` | 卸载这个脚本装的东西，菜单里对应“[x] 卸载”。目前 `micromamba` 和 `miniconda` 支持，会删除全部环境，要输入 `yes` 确认 |
+| `biobubble uninstall <脚本>` | 卸载这个脚本装的东西，菜单里对应“[x] 卸载”，菜单会标出每个软件装没装。目前 `micromamba` 和 `miniconda` 支持，会删除全部环境，要输入 `yes` 确认 |
 | `biobubble update` | 更新工具箱：git 安装的运行 `git pull`，压缩包安装的重新下载 |
 
 ## 现有脚本
@@ -63,7 +63,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubb
 
 `biobubble` 列出脚本时读取“说明”这一行，`biobubble help <脚本>` 显示开头的整段注释。
 
-支持卸载的脚本再写一行 `# 卸载：一句话`，并处理 `--uninstall` 参数。`biobubble uninstall` 和菜单里的“[x] 卸载”只认写了这一行的脚本。
+支持卸载的脚本再写一行 `# 卸载：一句话`，并处理 `--uninstall` 和 `--status` 两个参数。`biobubble uninstall` 和菜单里的“[x] 卸载”只认写了这一行的脚本。
+
+`--status` 用退出码回答装没装：已安装时退出码是 0，没装时是 1。卸载菜单对每个脚本运行一次 `--status`，已安装的正常显示，没装的显示成暗色，并标出“已安装”或“未安装”。
 
 提交并推送到 GitHub 后，各台机器运行 `biobubble update` 就能用上新脚本。
 
