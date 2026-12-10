@@ -15,6 +15,7 @@
 # 用法：
 #   bash miniconda.sh               安装和配置
 #   bash miniconda.sh --uninstall   卸载，要在终端里输入 yes 确认
+#   bash miniconda.sh --status      检查装没装，退出码 0 表示已安装
 #
 # 可用环境变量覆盖的设置：
 #   BIN_DIR       新版 bash 链接所在的目录，默认 ~/.local/bin
@@ -66,6 +67,19 @@ append_once() {
   grep -qxF "$line" "$file" || printf '\n%s\n' "$line" >> "$file"
 }
 
+# 检查装没装 ----
+
+# 安装目录和初始化代码，有一样就算已安装。--status 和卸载都用它判断。
+# 初始化代码可能在 ~/.bash_profile（macOS）或 ~/.bashrc（Linux）里，找到的文件记在 INIT_FILES。
+installed() {
+  local f
+  INIT_FILES=""
+  for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
+    if grep -q '>>> conda initialize >>>' "$f" 2>/dev/null; then INIT_FILES="$INIT_FILES $f"; fi
+  done
+  [ -d "$MC_ROOT" ] || [ -n "$INIT_FILES" ]
+}
+
 # 卸载 ----
 
 # 按 Anaconda 官方文档的卸载步骤（2026-12-10 读取）：
@@ -73,23 +87,20 @@ append_once() {
 # 不删 ~/.conda：micromamba 也在里面的 environments.txt 登记环境。
 # 不删 ~/.biobubble.sh：它是工具箱的终端设置，biobubble 命令的 PATH 也靠它。
 uninstall() {
-  local answer envs_txt f init_files="" rm_config=no log opts=(-y)
+  local answer envs_txt f rm_config=no log opts=(-y)
   case "$MC_ROOT" in
     "" | / | "$HOME" | "$HOME/") die "MC_ROOT 不能是 ${MC_ROOT}，已停止卸载" ;;
   esac
   [ -t 0 ] || die "卸载会删除全部环境，只能在终端里运行并确认"
 
-  # 只列出实际存在的东西；初始化代码可能在 ~/.bash_profile（macOS）或 ~/.bashrc（Linux）里。
-  for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
-    grep -q '>>> conda initialize >>>' "$f" 2>/dev/null && init_files="$init_files $f"
-  done
-  if [ ! -d "$MC_ROOT" ] && [ -z "$init_files" ]; then
+  if ! installed; then
     msg "没有找到 Miniconda，不用卸载"
     exit 0
   fi
 
   title "卸载 Miniconda"
   printf '#\n'
+  # 只列出实际存在的东西。
   msg "将删除："
   if [ -d "$MC_ROOT" ]; then
     msg "   安装目录：${MC_ROOT}（$(du -sh "$MC_ROOT" 2>/dev/null | awk '{print $1}')，含全部环境和软件包缓存）"
@@ -98,7 +109,7 @@ uninstall() {
   if [ -n "$(ls "$MC_ROOT/envs" 2>/dev/null)" ]; then
     msg "   环境：$(ls "$MC_ROOT/envs" | tr '\n' ' ')"
   fi
-  [ -n "$init_files" ] && msg "   初始化代码：${init_files# }"
+  [ -n "$INIT_FILES" ] && msg "   初始化代码：${INIT_FILES# }"
   read -r -p "# 确认卸载，输入 yes：" answer || answer=""
   if [ "$answer" != yes ]; then
     msg "已取消，没有删除任何东西"
@@ -131,7 +142,7 @@ uninstall() {
       "$CONDA" init --reverse --all > /dev/null
     else
       # conda 已经不在，用不了 init --reverse，就照它的做法删掉标记之间的代码块。
-      for f in $init_files; do
+      for f in $INIT_FILES; do
         sed '/^# >>> conda initialize >>>$/,/^# <<< conda initialize <<<$/d' "$f" > "$f.tmp"
         # 用 cat 写回，不用 mv：配置文件是指向别处的链接时，mv 会把链接换成普通文件。
         cat "$f.tmp" > "$f"
@@ -166,7 +177,8 @@ uninstall() {
 case "${1:-}" in
   "") ;;
   --uninstall) uninstall; exit 0 ;;
-  *) die "不认识的参数：$1。用法：bash miniconda.sh [--uninstall]" ;;
+  --status) if installed; then msg "已安装"; exit 0; else msg "未安装"; exit 1; fi ;;
+  *) die "不认识的参数：$1。用法：bash miniconda.sh [--uninstall | --status]" ;;
 esac
 
 # 1. 检查平台 ----
