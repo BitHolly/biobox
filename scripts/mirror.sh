@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
 # 说明：切换 conda 镜像（官方、清华、北大）
+# 分类：环境部署
 #
 # 用法：
 #   bash mirror.sh            在终端里选择
@@ -10,7 +11,7 @@
 #
 # 注意：
 #   会重写整个 ~/.condarc，第一次重写前备份为 ~/.condarc.bak
-#   micromamba 和 conda（miniconda.sh 装的）都读这个文件
+#   Micromamba 和 conda（miniconda.sh 装的）都读这个文件
 #
 
 # 0. 确认用 bash 运行 ----

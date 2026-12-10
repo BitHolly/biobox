@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+#
+# 说明：把一个环境注册成 Jupyter 内核，在 JupyterLab 里选用
+# 卸载：删除已注册的内核，可选连对应的环境一起删除
+# 分类：软件安装
+#
+# 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux。
+# 要先部署 Micromamba 或 Miniconda。
+# 按 IPython 官方文档注册：环境里装 ipykernel，再运行 python -m ipykernel install --user。
+# 内核名和显示名默认都用环境名，运行时可以改。同名的内核会被覆盖。
+# 内核注册在用户目录里，JupyterLab 装在哪个环境都能看到。
+#
+# 用法：
+#   bash jupyter-kernel.sh               注册内核
+#   bash jupyter-kernel.sh --uninstall   删除内核，要在终端里确认
+#   bash jupyter-kernel.sh --status      检查有没有已注册的内核，退出码 0 表示有
+#
+# 环境变量：
+#   KERNEL_ENV      要注册的环境名，设置后不再询问
+#   KERNEL_NAME     内核名，只能用字母、数字、点、下划线和短横线，默认用环境名
+#   KERNEL_DISPLAY  JupyterLab 里显示的名字，默认用环境名
+#   CONDA_TOOL      用 micromamba 还是 conda，默认先找 micromamba
+#   BIN_DIR         Micromamba 程序所在目录，默认 ~/.local/bin
+#   MAMBA_ROOT      Micromamba 的环境根目录，默认 ~/micromamba
+#   MC_ROOT         Miniconda 的安装目录，默认 ~/miniconda3
+#
+
+# 0. 确认用 bash 运行 ----
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "# 错误：本脚本要用 bash 运行：bash jupyter-kernel.sh" >&2
+  exit 1
+fi
+
+set -euo pipefail
+
+# 设置 ----
+KERNEL_ENV="${KERNEL_ENV:-}"
+KERNEL_NAME="${KERNEL_NAME:-}"
+KERNEL_DISPLAY="${KERNEL_DISPLAY:-}"
+CONDA_TOOL="${CONDA_TOOL:-}"
+BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+MAMBA_ROOT="${MAMBA_ROOT:-${MAMBA_ROOT_PREFIX:-$HOME/micromamba}}"
+MC_ROOT="${MC_ROOT:-$HOME/miniconda3}"
+
+# 只在终端里用颜色：步骤标题粗体，注意黄色，错误红色。设置 NO_COLOR 时关闭。
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  C_BOLD=$'\033[1m' C_WARN=$'\033[33m' C_ERR=$'\033[1;31m' C_OFF=$'\033[0m'
+else
+  C_BOLD="" C_WARN="" C_ERR="" C_OFF=""
+fi
+
+msg()  { printf '# %s\n' "$*"; }
+step() { printf '#\n%s# %s%s\n' "$C_BOLD" "$*" "$C_OFF"; }
+# 开头和结尾的标题，前面空一行“#”。
+title() { printf '#\n%s# %s%s\n' "$C_BOLD" "$*" "$C_OFF"; }
+warn() { printf '%s# 注意：%s%s\n' "$C_WARN" "$*" "$C_OFF" >&2; }
+die()  { printf '%s# 错误：%s%s\n' "$C_ERR" "$*" "$C_OFF" >&2; exit 1; }
+
+case "$CONDA_TOOL" in
+  "" | micromamba | conda) ;;
+  *) die "CONDA_TOOL 只能是 micromamba 或 conda，现在是：$CONDA_TOOL" ;;
+esac
+
+# conda 工具和环境 ----
+
+# 找 Micromamba 或 conda，找到的程序记在 TOOL，名字记在 TOOL_NAME，根目录记在 ROOT。
+# 先看部署脚本的默认位置，再看 PATH。type -P 只找程序文件，不会找到 shell 函数。
+find_tool() {
+  TOOL="" TOOL_NAME="" ROOT=""
+  if [ "$CONDA_TOOL" != conda ]; then
+    if [ -x "$BIN_DIR/micromamba" ]; then TOOL="$BIN_DIR/micromamba"; else TOOL="$(type -P micromamba || true)"; fi
+    if [ -n "$TOOL" ]; then TOOL_NAME=micromamba; ROOT="$MAMBA_ROOT"; return 0; fi
+  fi
+  if [ "$CONDA_TOOL" != micromamba ]; then
+    if [ -x "$MC_ROOT/bin/conda" ]; then TOOL="$MC_ROOT/bin/conda"; else TOOL="$(type -P conda || true)"; fi
+    if [ -n "$TOOL" ]; then TOOL_NAME=conda; ROOT="$("$TOOL" info --base)"; return 0; fi
+  fi
+  return 1
+}
+
+# 运行 Micromamba 或 conda。Micromamba 要指明根目录，脚本里没有终端的初始化设置。
+run_tool() {
+  if [ "$TOOL_NAME" = micromamba ]; then "$TOOL" "$@" -r "$ROOT"; else "$TOOL" "$@"; fi
+}
+
+# 把全部环境的路径放进数组 ENVS。
+load_envs() {
+  local out p
+  ENVS=()
+  out="$(run_tool env list --json)" || die "$TOOL_NAME 没能列出环境"
+  while IFS= read -r p; do
+    if [ -d "$p" ]; then ENVS+=("$p"); fi
+  done <<< "$(sed -n 's/^ *"\(\/[^"]*\)",\{0,1\}$/\1/p' <<< "$out")"
+}
+
+# 环境名：根目录是 base，其余是目录名。
+env_name() { if [ "$1" = "$ROOT" ]; then echo base; else basename "$1"; fi; }
+
+# 按名字找环境，找到时输出路径。
+env_path() {
+  local n
+  for ((n = 0; n < ${#ENVS[@]}; n++)); do
+    if [ "$(env_name "${ENVS[n]}")" = "$1" ]; then echo "${ENVS[n]}"; return 0; fi
+  done
+  return 1
+}
+
+# 判断 $1 是不是 1 到 $2 之间的编号。
+is_choice() { [[ "$1" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$1" -le "$2" ]; }
+
+# 已注册的内核 ----
+
+# 找一个能用的 jupyter 命令，记在 JUPYTER。装了 ipykernel 的环境里都有。
+find_jupyter() {
+  local n
+  JUPYTER=""
+  for ((n = 0; n < ${#ENVS[@]}; n++)); do
+    if [ -x "${ENVS[n]}/bin/jupyter" ]; then JUPYTER="${ENVS[n]}/bin/jupyter"; return 0; fi
+  done
+  return 1
+}
+
+# 用户目录里放内核的位置，记在 KERNEL_DIR。
+# 数据目录的位置随系统和 jupyter_core 的版本变化，能问 jupyter 就问它。
+# 问不到时用官方文档里的默认位置。
+find_kernel_dir() {
+  local data=""
+  if [ -n "${JUPYTER:-}" ]; then data="$("$JUPYTER" --data-dir 2>/dev/null || true)"; fi
+  if [ -z "$data" ]; then
+    if [ -n "${JUPYTER_DATA_DIR:-}" ]; then data="$JUPYTER_DATA_DIR"
+    elif [ "$(uname -s)" = Darwin ]; then data="$HOME/Library/Jupyter"
+    else data="${XDG_DATA_HOME:-$HOME/.local/share}/jupyter"
+    fi
+  fi
+  KERNEL_DIR="$data/kernels"
+}
+
+# 把用户目录里的内核名放进数组 KERNELS。
+load_kernels() {
+  local d
+  KERNELS=()
+  for d in "$KERNEL_DIR"/*/; do
+    if [ -f "${d}kernel.json" ]; then KERNELS+=("$(basename "$d")"); fi
+  done
+}
+
+# 从 kernel.json 里取显示名。中文在文件里写成 \uXXXX，要用 Python 解码；
+# 没有 Python 时照原样显示。
+kernel_display() {
+  local f="$KERNEL_DIR/$1/kernel.json" py="${JUPYTER:+$(dirname "$JUPYTER")/python}"
+  if [ -n "$py" ] && [ -x "$py" ]; then
+    "$py" -c 'import json, sys; print(json.load(open(sys.argv[1]))["display_name"])' "$f" 2>/dev/null && return 0
+  fi
+  sed -n 's/.*"display_name": *"\(.*\)".*/\1/p' "$f"
+}
+
+# 从 kernel.json 里取内核所在的环境：argv 的第一项是 <环境>/bin/python。
+# 取不到或不是这种写法时输出为空。
+kernel_env() {
+  local py
+  py="$(awk '/"argv"/ { getline; gsub(/^[ \t]*"|",?[ \t]*$/, ""); print; exit }' "$KERNEL_DIR/$1/kernel.json")"
+  case "$py" in
+    /*/bin/python*) dirname "$(dirname "$py")" ;;
+  esac
+}
+
+# 检查有没有已注册的内核 ----
+installed() {
+  if find_tool; then
+    load_envs
+    find_jupyter || true
+  fi
+  find_kernel_dir
+  load_kernels
+  [ ${#KERNELS[@]} -gt 0 ]
+}
+
+# 删除内核 ----
+
+# 用 jupyter kernelspec remove 删除；找不到 jupyter 时直接删内核的目录，两者效果相同。
+uninstall() {
+  local n choice answer name prefix ename in_list
+  [ -t 0 ] || die "删除内核要在终端里运行并确认"
+
+  if ! installed; then
+    msg "没有已注册的内核，不用删除"
+    exit 0
+  fi
+
+  title "删除 Jupyter 内核"
+  printf '#\n'
+  msg "已注册的内核（${KERNEL_DIR}）："
+  for ((n = 0; n < ${#KERNELS[@]}; n++)); do
+    prefix="$(kernel_env "${KERNELS[n]}")"
+    msg "   [$((n + 1))] ${KERNELS[n]}  显示名：$(kernel_display "${KERNELS[n]}")  环境：${prefix:-未知}"
+  done
+  read -r -p "# 输入要删除的内核的编号，直接回车取消：" choice || choice=""
+  if [ -z "$choice" ]; then msg "已取消，没有删除任何东西"; exit 0; fi
+  is_choice "$choice" ${#KERNELS[@]} || die "没有这个选项：$choice"
+  name="${KERNELS[choice - 1]}"
+  prefix="$(kernel_env "$name")"
+
+  read -r -p "# 删除内核 $name 吗？[y/N] " answer || answer=""
+  case "$answer" in
+    y | Y) ;;
+    *) msg "已取消，没有删除任何东西"; exit 0 ;;
+  esac
+
+  step "1. 删除内核"
+  if [ -n "${JUPYTER:-}" ]; then
+    "$JUPYTER" kernelspec remove -f "$name" > /dev/null 2>&1 || true
+  fi
+  # 没有 jupyter，或者它没删掉时，直接删目录。
+  case "$name" in "" | . | .. | */*) die "内核名不合法：$name" ;; esac
+  rm -rf "${KERNEL_DIR:?}/$name"
+  msg "   已删除内核 $name"
+
+  # 只有 conda 工具管理的环境才问要不要删，base 不删。
+  step "2. 内核对应的环境"
+  in_list=no
+  if [ -n "$prefix" ] && [ -n "${TOOL:-}" ] && [ "$prefix" != "$ROOT" ]; then
+    for ((n = 0; n < ${#ENVS[@]}; n++)); do
+      if [ "${ENVS[n]}" = "$prefix" ]; then in_list=yes; fi
+    done
+  fi
+  if [ "$in_list" = no ]; then
+    msg "   保留"
+  else
+    ename="$(env_name "$prefix")"
+    read -r -p "# 连环境 ${ename}（${prefix}）一起删除吗？环境里的全部软件都会删除 [y/N] " answer || answer=""
+    case "$answer" in
+      y | Y)
+        run_tool env remove -y -p "$prefix" > /dev/null
+        msg "   已删除环境 $ename" ;;
+      *) msg "   保留环境 $ename" ;;
+    esac
+  fi
+
+  title "内核 $name 已删除"
+  printf '#\n'
+}
+
+# 不认识的参数要报错：写错的 --uninstall 不能被当成注册。
+case "${1:-}" in
+  "") ;;
+  --uninstall) uninstall; exit 0 ;;
+  --status) if installed; then msg "有已注册的内核"; exit 0; else msg "没有已注册的内核"; exit 1; fi ;;
+  *) die "不认识的参数：$1。用法：bash jupyter-kernel.sh [--uninstall | --status]" ;;
+esac
+
+# 1. 检查 conda 工具 ----
+title "注册 Jupyter 内核"
+step "1. 检查 conda 工具"
+
+find_tool || die "找不到 Micromamba 或 conda。先运行 biobubble micromamba 或 biobubble miniconda"
+# 命令名是小写的，显示给人看的产品名首字母大写。
+[ "$TOOL_NAME" = micromamba ] && TOOL_LABEL=Micromamba || TOOL_LABEL=conda
+msg "   使用 ${TOOL_LABEL}：$TOOL"
+load_envs
+
+# 2. 选择环境 ----
+step "2. 选择环境"
+
+if [ -n "$KERNEL_ENV" ]; then
+  PREFIX="$(env_path "$KERNEL_ENV")" || die "没有这个环境：$KERNEL_ENV"
+elif [ -t 0 ]; then
+  for ((n = 0; n < ${#ENVS[@]}; n++)); do
+    msg "   [$((n + 1))] $(env_name "${ENVS[n]}")  ${ENVS[n]}"
+  done
+  read -r -p "# 输入要注册的环境的编号：" choice || choice=""
+  is_choice "$choice" ${#ENVS[@]} || die "没有这个选项：$choice"
+  PREFIX="${ENVS[choice - 1]}"
+else
+  die "不在终端里运行时，用 KERNEL_ENV 指定环境，例如 KERNEL_ENV=rnaseq bash jupyter-kernel.sh"
+fi
+ENV_NAME="$(env_name "$PREFIX")"
+msg "   环境 ${ENV_NAME}：$PREFIX"
+
+# 3. 内核名和显示名 ----
+step "3. 内核名和显示名"
+
+# 内核名是 Jupyter 内部用的，官方规定只能用 ASCII 字母、数字、点、下划线和短横线。
+# 显示名是 JupyterLab 菜单里看到的名字，可以用中文和空格。
+if [ -z "$KERNEL_NAME" ] && [ -t 0 ]; then
+  read -r -p "# 内核名，直接回车用 ${ENV_NAME}：" KERNEL_NAME || KERNEL_NAME=""
+fi
+[ -n "$KERNEL_NAME" ] || KERNEL_NAME="$ENV_NAME"
+[[ "$KERNEL_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "内核名只能用字母、数字、点、下划线和短横线，现在是：$KERNEL_NAME"
+
+if [ -z "$KERNEL_DISPLAY" ] && [ -t 0 ]; then
+  read -r -p "# 显示名，直接回车用 ${ENV_NAME}：" KERNEL_DISPLAY || KERNEL_DISPLAY=""
+fi
+[ -n "$KERNEL_DISPLAY" ] || KERNEL_DISPLAY="$ENV_NAME"
+msg "   内核名：${KERNEL_NAME}，显示名：$KERNEL_DISPLAY"
+
+# 4. 安装 ipykernel ----
+step "4. 安装 ipykernel"
+
+if "$PREFIX/bin/python" -c 'import ipykernel' 2>/dev/null; then
+  msg "   已安装，跳过"
+else
+  run_tool install -y -p "$PREFIX" -c conda-forge ipykernel
+fi
+
+# 5. 注册内核 ----
+step "5. 注册内核"
+
+find_jupyter || true
+find_kernel_dir
+if [ -f "$KERNEL_DIR/$KERNEL_NAME/kernel.json" ]; then
+  msg "   已有同名内核，覆盖"
+fi
+"$PREFIX/bin/python" -m ipykernel install --user --name "$KERNEL_NAME" --display-name "$KERNEL_DISPLAY" > /dev/null
+
+# 6. 完成 ----
+title "内核 $KERNEL_NAME 注册完成"
+msg "位置：$KERNEL_DIR/$KERNEL_NAME"
+msg "重新打开 JupyterLab 的启动页，就能看到“${KERNEL_DISPLAY}”"
+printf '#\n'

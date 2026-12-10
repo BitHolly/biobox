@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# 说明：部署 micromamba 工作环境（不创建分析环境）
-# 卸载：删除 micromamba 程序、全部环境和 bash 里的初始化代码
+# 说明：部署 Micromamba 工作环境（不创建分析环境）
+# 卸载：删除 Micromamba 程序、全部环境和 bash 里的初始化代码
+# 分类：环境部署
 #
 # 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux。
 # 系统 bash 低于 5 时，从 conda-forge 安装新版 bash。
@@ -12,9 +13,9 @@
 #   bash micromamba.sh --status      检查是否已安装，退出码 0 表示已安装
 #
 # 环境变量：
-#   BIN_DIR       micromamba 程序所在目录，默认 ~/.local/bin
+#   BIN_DIR       Micromamba 程序所在目录，默认 ~/.local/bin
 #   MAMBA_ROOT    环境和包缓存的根目录，默认 ~/micromamba
-#   MM_VERSION    micromamba 版本，如 2.10.0-0，默认最新版
+#   MM_VERSION    Micromamba 版本，如 2.10.0-0，默认最新版
 #   CHANGE_SHELL  登录 shell 不是 bash 时是否改为 bash，默认 yes
 #
 
@@ -85,11 +86,11 @@ uninstall() {
   [ -t 0 ] || die "卸载会删除全部环境，只能在终端里运行并确认"
 
   if ! installed; then
-    msg "没有找到 micromamba，不用卸载"
+    msg "没有找到 Micromamba，不用卸载"
     exit 0
   fi
 
-  title "卸载 micromamba"
+  title "卸载 Micromamba"
   printf '#\n'
   # 只列出实际存在的东西。
   msg "将删除："
@@ -145,7 +146,7 @@ uninstall() {
     *)     msg "   保留" ;;
   esac
 
-  title "micromamba 卸载完成"
+  title "Micromamba 卸载完成"
   msg "重启终端，设置才会生效"
   printf '#\n'
 }
@@ -159,7 +160,7 @@ case "${1:-}" in
 esac
 
 # 1. 检查平台 ----
-title "部署 micromamba 工作环境"
+title "部署 Micromamba 工作环境"
 step "1. 检查平台"
 
 case "$(uname -s)" in
@@ -180,7 +181,7 @@ if [ "$OS" = osx ] && [ "$(sysctl -in sysctl.proc_translated 2>/dev/null)" = 1 ]
   ARCH=arm64
 fi
 
-# micromamba 的 Linux ARM 版本叫 linux-aarch64，不叫 linux-arm64。
+# Micromamba 的 Linux ARM 版本叫 linux-aarch64，不叫 linux-arm64。
 [ "$OS" = linux ] && [ "$ARCH" = arm64 ] && ARCH=aarch64
 PLATFORM="$OS-$ARCH"
 
@@ -190,7 +191,7 @@ grep -qi microsoft /proc/version 2>/dev/null && IS_WSL=yes
 command -v curl >/dev/null || die "找不到 curl，先安装 curl 再运行"
 
 # 先查系统 bash 的版本，让运行一开始就看到全部情况。
-# 新版 bash 来自 conda-forge，要等第 2 步装好 micromamba，所以安装放在第 4 步。
+# 新版 bash 来自 conda-forge，要等第 2 步装好 Micromamba，所以安装放在第 4 步。
 SYS_BASH="$(command -v bash)"
 # shellcheck disable=SC2016  # 变量要留给被调用的 bash 展开，所以用单引号。
 SYS_BASH_VER="$("$SYS_BASH" -c 'echo $BASH_VERSION')"
@@ -217,8 +218,8 @@ if [ "$IS_WSL" = yes ]; then
   esac
 fi
 
-# 2. 安装 micromamba ----
-step "2. 安装 micromamba"
+# 2. 安装 Micromamba ----
+step "2. 安装 Micromamba"
 
 if [ -x "$MM" ]; then
   msg "   已安装 $("$MM" --version)，跳过。要升级，运行 micromamba self-update"
@@ -235,7 +236,7 @@ else
 
   # 网络不稳时，curl 自动重试 3 次。
   curl -fsSL --retry 3 "$BASE_URL/micromamba-$PLATFORM"        -o "$TMP_DIR/micromamba" \
-    || die "下载 micromamba 失败，检查网络能否访问 github.com"
+    || die "下载 Micromamba 失败，检查网络能否访问 github.com"
   curl -fsSL --retry 3 "$BASE_URL/micromamba-$PLATFORM.sha256" -o "$TMP_DIR/micromamba.sha256" \
     || die "下载校验文件失败，检查网络能否访问 github.com"
 
@@ -264,7 +265,7 @@ msg "   conda-forge、bioconda，严格优先级"
 "$MM" config set channel_priority strict
 
 # 原有的 defaults channel 不删，只提醒。
-# 不用管道：grep -q 提前退出时 micromamba 会收到 SIGPIPE，在 pipefail 下判断会出错。
+# 不用管道：grep -q 提前退出时 Micromamba 会收到 SIGPIPE，在 pipefail 下判断会出错。
 if grep -qw defaults <<< "$("$MM" config get channels 2>/dev/null)"; then
   warn "配置文件 ~/.condarc 里还有 defaults channel，bioconda 官方已不推荐。要删除，运行 micromamba config remove channels defaults"
 fi
@@ -274,7 +275,7 @@ step "4. 安装新版 bash"
 
 # macOS 自带的 bash 停在 3.2，不支持关联数组、mapfile 等常用写法。
 # 新版 bash 装进 base 环境，再在 ~/.local/bin 里建链接，让 PATH 先找到它。
-# 登录 shell 不指向它，以后删掉或重装 micromamba，终端照样能打开。
+# 登录 shell 不指向它，以后删掉或重装 Micromamba，终端照样能打开。
 if [ "$NEED_BASH" = yes ] && [ ! -x "$NEW_BASH" ]; then
   "$MM" install -y -q -r "$MAMBA_ROOT" -n base bash
 fi
@@ -312,7 +313,7 @@ else
   warn "登录 shell 是 ${login_shell}，CHANGE_SHELL=no，没有修改"
 fi
 
-## 5.2 写入 micromamba 的初始化代码 ----
+## 5.2 写入 Micromamba 的初始化代码 ----
 
 # macOS 上写进 ~/.bash_profile（2.10.0 实测），Linux 上按官方文档写进 ~/.bashrc。
 "$MM" shell init --shell bash --root-prefix "$MAMBA_ROOT" -q > /dev/null
@@ -326,7 +327,7 @@ cat > "$PROFILE" <<EOF
 # biobubble 的 bash 设置，由部署脚本（micromamba.sh 或 miniconda.sh）生成，重新运行脚本会覆盖本文件。
 #
 
-# 把 biobubble 命令、新版 bash 和 micromamba 所在的目录放到 PATH 最前面。
+# 把 biobubble 命令、新版 bash 和 Micromamba 所在的目录放到 PATH 最前面。
 # 已经在 PATH 里但排在后面时，先拿掉再放到最前，这样先找到新版 bash。
 _bb_dir="$BIN_DIR"
 _bb_path=":\$PATH:"
@@ -387,7 +388,7 @@ if [ "$OS" = osx ] || [ -f "$HOME/.bash_profile" ]; then
 fi
 
 # 6. 完成 ----
-title "micromamba $("$MM" --version) 部署完成"
+title "Micromamba $("$MM" --version) 部署完成"
 msg "环境根目录：$MAMBA_ROOT"
 msg "重启终端，设置才会生效"
 printf '#\n'

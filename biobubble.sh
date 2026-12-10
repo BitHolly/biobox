@@ -15,7 +15,8 @@
 #   biobubble update           更新工具箱
 #
 # 新增脚本：把 <名字>.sh 放进 scripts/，开头写一行“# 说明：一句话”。
-# 菜单里运行脚本前，显示开头注释里除“说明”“卸载”“用法：”“环境变量：”以外的部分。
+# 再写一行“# 分类：板块名”，菜单按板块分组；没写的归到“其他”。
+# 菜单里运行脚本前，显示开头注释里除“说明”“卸载”“分类”“用法：”“环境变量：”以外的部分。
 # 支持卸载的脚本再写一行“# 卸载：一句话”，并处理 --uninstall 和 --status 参数。
 # --status 用退出码回答装没装（0 表示已安装），卸载菜单靠它把没装的显示成暗色。
 #
@@ -142,7 +143,10 @@ update() {
 field() { sed -n "/^# $1：/{s/^# $1：//;p;q;}" "$2"; }
 
 # 菜单和列表里的脚本顺序：先按 FIRST 排，其余按文件名排在后面。
-FIRST="miniconda micromamba"
+FIRST="miniconda micromamba mirror jupyterlab jupyter-kernel"
+
+# 菜单里板块的顺序，其余板块按出现的先后排在后面。板块名里不能有空格。
+CATS_FIRST="环境部署 软件安装"
 
 # 按上面的顺序把 scripts/ 里的脚本路径放进数组 SCRIPTS。
 load_scripts() {
@@ -191,7 +195,7 @@ show_help() {
        { exit }' "$f"
 }
 
-# 菜单里运行脚本前显示的简介：开头注释里去掉“说明”“卸载”两行，
+# 菜单里运行脚本前显示的简介：开头注释里去掉“说明”“卸载”“分类”三行，
 # 再去掉“用法：”和“环境变量：”两段，这两段用 biobubble help <脚本> 查看。
 # 开头、结尾的空行不显示，连续的空行只显示一行。
 show_intro() {
@@ -200,7 +204,7 @@ show_intro() {
   awk 'NR == 1 && /^#!/ { next }
        !/^#/ { exit }
        { sub(/^# ?/, "") }
-       /^(说明|卸载)：/ { next }
+       /^(说明|卸载|分类)：/ { next }
        /^(用法|环境变量)：$/ { skip = 1; next }
        $0 == "" { skip = 0; if (shown) blank = 1; next }
        skip { next }
@@ -273,12 +277,65 @@ uninstall_menu() {
   pause
 }
 
+# 一个板块的二级菜单，列出这个板块里的脚本。
+# 脚本名、说明和板块由 menu 放在数组 M_NAMES、M_DESCS 和 M_CATS 里。
+category_menu() {
+  local cat="$1" idx=() n choice name answer
+  for ((n = 0; n < ${#M_NAMES[@]}; n++)); do
+    if [ "${M_CATS[n]}" = "$cat" ]; then idx+=("$n"); fi
+  done
+
+  while true; do
+    printf '\033[2J\033[H'
+    line
+    printf '  %s%s%s\n' "$C_BOLD" "$cat" "$C_OFF"
+    line
+    echo
+    for ((n = 0; n < ${#idx[@]}; n++)); do
+      printf '  [%d] %-14s %s\n' $((n + 1)) "${M_NAMES[idx[n]]}" "${M_DESCS[idx[n]]}"
+    done
+    echo
+    echo "  [0] 返回"
+    echo
+    read -r -p "  输入选项：" choice || exit 0
+
+    case "$choice" in
+      0 | q) return 0 ;;
+    esac
+    if is_choice "$choice" ${#idx[@]}; then
+      name="${M_NAMES[idx[choice - 1]]}"
+      echo; line; show_intro "$name"; line; echo
+      read -r -p "  运行 $name 吗？[y/N] " answer || answer=""
+      case "$answer" in
+        y | Y) bash "$ROOT/scripts/$name.sh" || warn "$name 没有正常结束" ;;
+        *) echo "  已取消" ;;
+      esac
+    else
+      warn "没有这个选项：$choice"
+    fi
+    pause
+  done
+}
+
 menu() {
-  local names=() descs=() f n choice answer
+  local cats=() members=() f c n i choice
+  M_NAMES=() M_DESCS=() M_CATS=()
   load_scripts
   for f in "${SCRIPTS[@]}"; do
-    names+=("$(basename "$f" .sh)")
-    descs+=("$(field 说明 "$f")")
+    M_NAMES+=("$(basename "$f" .sh)")
+    M_DESCS+=("$(field 说明 "$f")")
+    c="$(field 分类 "$f")"
+    M_CATS+=("${c:-其他}")
+  done
+
+  # 板块列表：先按 CATS_FIRST 排，其余按出现的先后。members 是每个板块里的脚本名。
+  for c in $CATS_FIRST "${M_CATS[@]}"; do
+    case " ${cats[*]:-} " in *" $c "*) continue ;; esac
+    f=""
+    for ((n = 0; n < ${#M_NAMES[@]}; n++)); do
+      if [ "${M_CATS[n]}" = "$c" ]; then f="${f:+${f}、}${M_NAMES[n]}"; fi
+    done
+    if [ -n "$f" ]; then cats+=("$c"); members+=("$f"); fi
   done
 
   while true; do
@@ -286,11 +343,11 @@ menu() {
     banner
     printf '%s生信工作环境部署工具%s %s%s%s\n\n' "$C_BOLD$C_LOGO" "$C_OFF" "$C_DIM" "$(version)" "$C_OFF"
     line
-    printf '  %s选择要运行的脚本%s\n' "$C_BOLD" "$C_OFF"
+    printf '  %s选择板块%s\n' "$C_BOLD" "$C_OFF"
     line
     echo
-    for ((n = 0; n < ${#names[@]}; n++)); do
-      printf '  [%d] %-14s %s\n' $((n + 1)) "${names[n]}" "${descs[n]}"
+    for ((i = 0; i < ${#cats[@]}; i++)); do
+      printf '  [%d] %s  %s%s%s\n' $((i + 1)) "${cats[i]}" "$C_DIM" "${members[i]}" "$C_OFF"
     done
     echo
     echo "  [x] 卸载"
@@ -311,18 +368,12 @@ menu() {
         fi
         pause ;;
       *)
-        if is_choice "$choice" ${#names[@]}; then
-          n="${names[choice - 1]}"
-          echo; line; show_intro "$n"; line; echo
-          read -r -p "  运行 $n 吗？[y/N] " answer || answer=""
-          case "$answer" in
-            y | Y) bash "$ROOT/scripts/$n.sh" || warn "$n 没有正常结束" ;;
-            *) echo "  已取消" ;;
-          esac
+        if is_choice "$choice" ${#cats[@]}; then
+          category_menu "${cats[choice - 1]}"
         else
           warn "没有这个选项：$choice"
-        fi
-        pause ;;
+          pause
+        fi ;;
     esac
   done
 }

@@ -2,6 +2,7 @@
 #
 # 说明：部署 Miniconda 工作环境（不创建分析环境）
 # 卸载：删除 Miniconda 安装目录、全部环境和 bash 里的初始化代码
+# 分类：环境部署
 #
 # 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux。
 # 按 Anaconda 官方的静默方式安装，运行即视为同意 Miniconda 最终用户许可协议。
@@ -79,7 +80,7 @@ installed() {
 
 # 按 Anaconda 官方文档的卸载步骤（2026-12-10 读取）：
 # 24.11.1 及以后的版本运行安装目录里的 uninstall.sh，更早的版本手动卸载。
-# 不删 ~/.conda：micromamba 也在里面的 environments.txt 登记环境。
+# 不删 ~/.conda：Micromamba 也在里面的 environments.txt 登记环境。
 # 不删 ~/.biobubble.sh：它是工具箱的终端设置，biobubble 命令的 PATH 也靠它。
 uninstall() {
   local answer envs_txt f rm_config=no log opts=(-y)
@@ -111,8 +112,8 @@ uninstall() {
     exit 0
   fi
 
-  # 官方文档把删除配置文件列为可选；micromamba 也读 ~/.condarc。
-  read -r -p "# 也删除 ~/.condarc 等用户配置文件吗？还要用 micromamba 或其他 conda 时选 N [y/N] " answer || answer=""
+  # 官方文档把删除配置文件列为可选；Micromamba 也读 ~/.condarc。
+  read -r -p "# 也删除 ~/.condarc 等用户配置文件吗？还要用 Micromamba 或其他 conda 时选 N [y/N] " answer || answer=""
   case "$answer" in y | Y) rm_config=yes ;; esac
 
   # 官方要求先退出 base 环境。脚本里改不了用户终端的状态，
@@ -280,7 +281,7 @@ else
   # -b 静默安装，不修改 shell 配置；-p 指定安装目录。shell 初始化放在第 5 步。
   msg "   安装到 ${MC_ROOT}，需要几分钟"
   bash "$TMP_DIR/$INSTALLER" -b -p "$MC_ROOT" > "$TMP_DIR/install.log" 2>&1 \
-    || { cat "$TMP_DIR/install.log" >&2; die "Miniconda 安装失败，输出见上方"; }
+    || { cat "$TMP_DIR/install.log" >&2; die "miniconda 安装失败，输出见上方"; }
   msg "   已安装 $("$CONDA" --version)：$MC_ROOT"
 fi
 
@@ -367,7 +368,7 @@ fi
 # macOS 上写进 ~/.bash_profile，Linux 上写进 ~/.bashrc（26.9.4 实测 macOS）。
 "$CONDA" init bash > /dev/null
 
-# 打开终端时不自动进入 base，和 micromamba 一致，免得把分析软件装进 base。
+# 打开终端时不自动进入 base，和 Micromamba 一致，免得把分析软件装进 base。
 # 写进安装目录里的 .condarc：mirror.sh 会重写 ~/.condarc，写在那里会丢。
 # 25.5 起这个设置叫 auto_activate，更早的版本叫 auto_activate_base。
 "$CONDA" config --system --set auto_activate false 2>/dev/null \
@@ -382,7 +383,7 @@ cat > "$PROFILE" <<EOF
 # biobubble 的 bash 设置，由部署脚本（micromamba.sh 或 miniconda.sh）生成，重新运行脚本会覆盖本文件。
 #
 
-# 把 biobubble 命令、新版 bash 和 micromamba 所在的目录放到 PATH 最前面。
+# 把 biobubble 命令、新版 bash 和 Micromamba 所在的目录放到 PATH 最前面。
 # 已经在 PATH 里但排在后面时，先拿掉再放到最前，这样先找到新版 bash。
 _bb_dir="$BIN_DIR"
 _bb_path=":\$PATH:"
