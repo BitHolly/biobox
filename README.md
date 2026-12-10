@@ -33,8 +33,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubb
 
 | 脚本 | 说明 |
 | --- | --- |
-| `micromamba` | 部署 micromamba 工作环境，不创建分析环境 |
 | `miniconda` | 部署 Miniconda 工作环境，不创建分析环境 |
+| `micromamba` | 部署 micromamba 工作环境，不创建分析环境 |
 | `mirror` | 切换 conda 镜像，可选官方地址、清华镜像和北大镜像 |
 
 `micromamba` 和 `miniconda` 两个部署脚本除了安装软件，还会改动终端的设置：
