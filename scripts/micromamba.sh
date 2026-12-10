@@ -3,7 +3,7 @@
 # 说明：部署 micromamba 工作环境（不创建分析环境）
 # 卸载：删除 micromamba 程序、全部环境和 bash 里的初始化代码
 #
-# 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux 服务器。
+# 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux。
 # 系统 bash 低于 5 时，从 conda-forge 安装新版 bash。
 #
 # 用法：
@@ -210,7 +210,7 @@ fi
 
 # WSL 里访问 /mnt/c 这类 Windows 磁盘慢，还会遇到权限问题，
 # 所以环境根目录必须放在 Linux 自己的目录里。
-# 只在 WSL 里检查：Linux 服务器常把数据盘挂在 /mnt 下，放在那里没有问题。
+# 只在 WSL 里检查：Linux 上常把数据盘挂在 /mnt 下，放在那里没有问题。
 if [ "$IS_WSL" = yes ]; then
   case "$MAMBA_ROOT" in
     /mnt/[a-z] | /mnt/[a-z]/*) die "MAMBA_ROOT 在 Windows 磁盘上（${MAMBA_ROOT}），改到 Linux 目录，例如 ~/micromamba" ;;

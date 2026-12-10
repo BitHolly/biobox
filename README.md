@@ -1,6 +1,6 @@
 # biobubble 工具箱
 
-biobubble 工具箱用一个命令 `biobubble` 管理电脑上常用工具的安装和配置脚本，例如部署 micromamba 或 Miniconda。它支持 Apple 芯片的 Mac、Windows WSL 和 Linux 服务器，新机器上只需要 bash 和 curl。
+biobubble 工具箱用一个命令 `biobubble` 管理电脑上常用工具的安装和配置脚本，例如部署 micromamba 或 Miniconda。它支持 Apple 芯片的 Mac、Windows WSL 和 Linux，新机器上只需要 bash 和 curl。
 
 ## 安装
 
