@@ -3,22 +3,19 @@
 # 说明：部署 micromamba 工作环境（不创建分析环境）
 # 卸载：删除 micromamba 程序、全部环境和 bash 里的初始化代码
 #
-# micromamba.sh：为 biobubble 部署 micromamba 工作环境。
-#
-# 适用于 macOS（M 芯片）、Windows WSL 和 Linux 服务器。
-# 只安装和配置 micromamba，不创建分析环境，各组学的环境另行部署。
-# 系统 bash 低于 5（如 macOS 自带的 3.2）时，另从 conda-forge 安装新版 bash。
+# 适用于 macOS（Apple 芯片）、Windows WSL 和 Linux 服务器。
+# 系统 bash 低于 5 时，从 conda-forge 安装新版 bash。
 #
 # 用法：
 #   bash micromamba.sh               安装和配置
-#   bash micromamba.sh --uninstall   卸载，要在终端里输入 yes 确认
-#   bash micromamba.sh --status      检查装没装，退出码 0 表示已安装
+#   bash micromamba.sh --uninstall   卸载，需输入 yes 确认
+#   bash micromamba.sh --status      检查是否已安装，退出码 0 表示已安装
 #
-# 可用环境变量覆盖的设置：
-#   BIN_DIR       micromamba 程序存放的目录，默认 ~/.local/bin
+# 环境变量：
+#   BIN_DIR       micromamba 程序所在目录，默认 ~/.local/bin
 #   MAMBA_ROOT    环境和包缓存的根目录，默认 ~/micromamba
-#   MM_VERSION    指定 micromamba 版本（如 2.10.0-0），默认最新版
-#   CHANGE_SHELL  登录 shell 不是 bash 时是否改成 bash，默认 yes
+#   MM_VERSION    micromamba 版本，如 2.10.0-0，默认最新版
+#   CHANGE_SHELL  登录 shell 不是 bash 时是否改为 bash，默认 yes
 #
 
 # 0. 确认用 bash 运行 ----

@@ -15,6 +15,7 @@
 #   biobubble update           更新工具箱
 #
 # 新增脚本：把 <名字>.sh 放进 scripts/，开头写一行“# 说明：一句话”。
+# 菜单里运行脚本前，显示开头注释里除“说明”“卸载”“用法：”“环境变量：”以外的部分。
 # 支持卸载的脚本再写一行“# 卸载：一句话”，并处理 --uninstall 和 --status 参数。
 # --status 用退出码回答装没装（0 表示已安装），卸载菜单靠它把没装的显示成暗色。
 #
@@ -190,6 +191,22 @@ show_help() {
        { exit }' "$f"
 }
 
+# 菜单里运行脚本前显示的简介：开头注释里去掉“说明”“卸载”两行，
+# 再去掉“用法：”和“环境变量：”两段，这两段用 biobubble help <脚本> 查看。
+# 开头、结尾的空行不显示，连续的空行只显示一行。
+show_intro() {
+  local f
+  f="$(script_path "$1")"
+  awk 'NR == 1 && /^#!/ { next }
+       !/^#/ { exit }
+       { sub(/^# ?/, "") }
+       /^(说明|卸载)：/ { next }
+       /^(用法|环境变量)：$/ { skip = 1; next }
+       $0 == "" { skip = 0; if (shown) blank = 1; next }
+       skip { next }
+       { if (blank) print ""; blank = 0; shown = 1; print }' "$f"
+}
+
 # 交互菜单 ----
 
 # 字符画由 pyfiglet 的 big_money-ne 字体生成，宽 78 列，80 列的终端放得下。
@@ -296,7 +313,7 @@ menu() {
       *)
         if is_choice "$choice" ${#names[@]}; then
           n="${names[choice - 1]}"
-          echo; line; show_help "$n"; line; echo
+          echo; line; show_intro "$n"; line; echo
           read -r -p "  运行 $n 吗？[y/N] " answer || answer=""
           case "$answer" in
             y | Y) bash "$ROOT/scripts/$n.sh" || warn "$n 没有正常结束" ;;
