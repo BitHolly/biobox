@@ -14,7 +14,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubb
 
 工具箱装在 `~/.local/share/biobubble/`，命令是指向 `biobubble.sh` 的链接 `~/.local/bin/biobubble`，安装不需要 sudo。机器上有 git 时用 `git clone` 安装；没有 git 时下载压缩包，因为新 Mac 在装命令行工具之前没有可用的 git。
 
-`~/.local/bin` 不在 PATH 里时，先用完整路径 `~/.local/bin/biobubble` 运行。运行一次 `micromamba` 或 `miniconda` 脚本后，它会把这个目录加进 PATH，新开终端即可直接用 `biobubble`。
+`~/.local/bin` 不在 PATH 里时，安装会在登录 shell 的配置文件里加一行，把这个目录加进 PATH。新开终端即可直接用 `biobubble`，当前终端里先用完整路径 `~/.local/bin/biobubble` 运行。登录 shell 是 bash 时，这一行写在 `~/.bashrc`；在 macOS 上或已有 `~/.bash_profile` 时，`~/.bash_profile` 里也写。登录 shell 是 zsh 时，写在 `~/.zshrc`。
+
+登录 shell 是其他 shell 时不自动设置，先用完整路径运行。运行一次 `micromamba` 或 `miniconda` 脚本后，它默认把登录 shell 改为 bash，并把这个目录加进 PATH。
 
 ## 常用命令
 

@@ -5,6 +5,7 @@
 # 新机器上安装（只需 bash 和 curl）：
 #   bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubble.sh)
 #   在末尾加脚本名，装好后直接运行它，例如末尾加 micromamba。
+#   biobubble 命令所在的目录不在 PATH 里时，安装会在登录 shell 的配置文件里加一行，把它加进 PATH。
 #
 # 用法：
 #   biobubble                  在终端里打开菜单；不在终端里（如管道）时列出脚本
@@ -95,8 +96,35 @@ fetch() {
   fi
 }
 
-# 从 curl 运行时安装自己：装到 BB_HOME，建 biobubble 命令，再把参数交给装好的脚本。
+# 把 BIN_DIR 加进 PATH：在登录 shell 的配置文件里写一行，新开的终端就能直接用 biobubble。
+# 这一行先判断目录在不在 PATH 里，几个配置文件都读到时也不会重复添加。
+# 文件里已有这一行时不再写。登录 shell 不是 bash 或 zsh 时不写，返回失败。
+add_to_path() {
+  local line files f
+  line="case \":\$PATH:\" in *\":$BIN_DIR:\"*) ;; *) export PATH=\"$BIN_DIR:\$PATH\" ;; esac"
+  case "$(basename "${SHELL:-}")" in
+    zsh) files=("$HOME/.zshrc") ;;
+    bash)
+      files=("$HOME/.bashrc")
+      # macOS 的终端每次打开都是登录 shell，只读 ~/.bash_profile；
+      # Linux 上有 ~/.bash_profile 时，登录 shell 也只读它。
+      if [ "$(uname -s)" = Darwin ] || [ -f "$HOME/.bash_profile" ]; then
+        files+=("$HOME/.bash_profile")
+      fi ;;
+    *) return 1 ;;
+  esac
+  for f in "${files[@]}"; do
+    grep -qxF "$line" "$f" 2>/dev/null \
+      || printf '\n# biobubble：把命令所在的目录加进 PATH\n%s\n' "$line" >> "$f"
+    msg "已把 $BIN_DIR 加进 PATH：$f"
+  done
+}
+
+# 从 curl 运行时安装自己：装到 BB_HOME，建 biobubble 命令并把它所在的目录加进 PATH，
+# 再把参数交给装好的脚本。
 install_self() {
+  # BIN_DIR 会写进 shell 配置，必须是绝对路径。
+  case "$BIN_DIR" in /*) ;; *) die "BIN_DIR 要写绝对路径，现在是：$BIN_DIR" ;; esac
   if [ -d "$BB_HOME/scripts" ]; then
     msg "已安装在 ${BB_HOME}，改为更新"
     bash "$BB_HOME/biobubble.sh" update
@@ -113,7 +141,16 @@ install_self() {
   msg "已建立命令：$BIN_DIR/biobubble"
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
-    *) warn "$BIN_DIR 还不在 PATH 里，暂时用完整路径运行。运行 micromamba 或 miniconda 脚本后，新开终端即可直接用 biobubble" ;;
+    *)
+      if add_to_path; then
+        msg "新开终端后可以直接用 biobubble，当前终端里先用完整路径：$BIN_DIR/biobubble"
+      else
+        warn "$BIN_DIR 还不在 PATH 里，登录 shell 不是 bash 或 zsh，没有自动设置。暂时用完整路径运行。运行 micromamba 或 miniconda 脚本后，新开终端即可直接用 biobubble"
+      fi
+      # 接下来打开的菜单会清屏，先停一下，让上面的提示能被看到。
+      if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
+        read -r -p "# 按回车键打开菜单" _ || true
+      fi ;;
   esac
   echo
   exec bash "$BB_HOME/biobubble.sh" "$@"
