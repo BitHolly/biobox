@@ -16,7 +16,7 @@
 #   bash jupyter-kernel.sh --status      检查有没有已注册的内核，退出码 0 表示有
 #
 # 环境变量：
-#   KERNEL_ENV      要注册的环境名，设置后不再询问
+#   KERNEL_ENV      要注册的环境名，设置后不再询问，重名时写完整路径
 #   KERNEL_NAME     内核名，只能用字母、数字、点、下划线和短横线，默认用环境名
 #   KERNEL_DISPLAY  JupyterLab 里显示的名字，默认用环境名
 #   CONDA_TOOL      只用 micromamba 或只用 conda，默认两个都用，新建环境用 Micromamba
@@ -129,13 +129,27 @@ env_name() {
 # 判断 $1 是不是根目录（base 环境），base 不能整个删除。
 is_base() { [ "$1" = "$ROOT" ] || [ "$1" = "$CONDA_BASE" ]; }
 
-# 按名字找环境，找到时输出路径。
-env_path() {
-  local n
+# 按名字或完整路径找环境，路径放进 PREFIX，没找到时 PREFIX 为空。
+# Micromamba 和 conda 里可能有同名的环境，两边的根目录也都叫 base，
+# 重名时不猜，要求改用完整路径。
+find_env() {
+  local n hits=0
+  PREFIX=""
   for ((n = 0; n < ${#ENVS[@]}; n++)); do
-    if [ "$(env_name "${ENVS[n]}")" = "$1" ]; then echo "${ENVS[n]}"; return 0; fi
+    case "$1" in
+      /*) [ "${ENVS[n]}" = "${1%/}" ] || continue ;;
+      *) [ "$(env_name "${ENVS[n]}")" = "$1" ] || continue ;;
+    esac
+    hits=$((hits + 1))
+    [ -n "$PREFIX" ] || PREFIX="${ENVS[n]}"
   done
-  return 1
+  if [ "$hits" -gt 1 ]; then
+    warn "有 $hits 个环境都叫 $1："
+    for ((n = 0; n < ${#ENVS[@]}; n++)); do
+      if [ "$(env_name "${ENVS[n]}")" = "$1" ]; then msg "   ${ENVS[n]}"; fi
+    done
+    die "分不清要用哪一个。在菜单里按编号选，或者把 $2 写成环境的完整路径"
+  fi
 }
 
 # 判断 $1 是不是 1 到 $2 之间的编号。
@@ -294,7 +308,8 @@ load_envs
 step "2. 选择环境"
 
 if [ -n "$KERNEL_ENV" ]; then
-  PREFIX="$(env_path "$KERNEL_ENV")" || die "没有这个环境：$KERNEL_ENV"
+  find_env "$KERNEL_ENV" KERNEL_ENV
+  [ -n "$PREFIX" ] || die "没有这个环境：$KERNEL_ENV"
 elif [ -t 0 ]; then
   for ((n = 0; n < ${#ENVS[@]}; n++)); do
     msg "   [$((n + 1))] $(env_name "${ENVS[n]}")  ${ENVS[n]}"

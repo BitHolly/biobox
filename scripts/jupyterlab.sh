@@ -15,7 +15,7 @@
 #   bash jupyterlab.sh --status      检查是否已安装，退出码 0 表示已安装
 #
 # 环境变量：
-#   JUPYTER_ENV     环境名，设置后不再询问，没有这个环境时新建
+#   JUPYTER_ENV     环境名，设置后不再询问，没有这个环境时新建，重名时写完整路径
 #   PYTHON_VERSION  新建环境时的 Python 版本，默认 3.13
 #   CONDA_TOOL      只用 micromamba 或只用 conda，默认两个都用，新建环境用 Micromamba
 #   BIN_DIR         Micromamba 程序所在目录，默认 ~/.local/bin
@@ -137,6 +137,29 @@ env_path() {
     if [ "$(env_name "${ENVS[n]}")" = "$1" ]; then echo "${ENVS[n]}"; return 0; fi
   done
   return 1
+}
+
+# 按名字或完整路径找环境，路径放进 PREFIX，没找到时 PREFIX 为空。
+# Micromamba 和 conda 里可能有同名的环境，两边的根目录也都叫 base，
+# 重名时不猜，要求改用完整路径。
+find_env() {
+  local n hits=0
+  PREFIX=""
+  for ((n = 0; n < ${#ENVS[@]}; n++)); do
+    case "$1" in
+      /*) [ "${ENVS[n]}" = "${1%/}" ] || continue ;;
+      *) [ "$(env_name "${ENVS[n]}")" = "$1" ] || continue ;;
+    esac
+    hits=$((hits + 1))
+    [ -n "$PREFIX" ] || PREFIX="${ENVS[n]}"
+  done
+  if [ "$hits" -gt 1 ]; then
+    warn "有 $hits 个环境都叫 $1："
+    for ((n = 0; n < ${#ENVS[@]}; n++)); do
+      if [ "$(env_name "${ENVS[n]}")" = "$1" ]; then msg "   ${ENVS[n]}"; fi
+    done
+    die "分不清要用哪一个。在菜单里按编号选，或者把 $2 写成环境的完整路径"
+  fi
 }
 
 # 判断 $1 是不是 1 到 $2 之间的编号。
@@ -289,6 +312,7 @@ check_name() {
 }
 
 ENV_NAME=""
+PREFIX=""
 if [ -n "$JUPYTER_ENV" ]; then
   ENV_NAME="$JUPYTER_ENV"
 elif [ -t 0 ]; then
@@ -311,21 +335,28 @@ elif [ -t 0 ]; then
       [ -n "$ENV_NAME" ] || ENV_NAME="$DEFAULT_ENV" ;;
     *)
       is_choice "$choice" ${#ENVS[@]} || die "没有这个选项：$choice"
-      ENV_NAME="$(env_name "${ENVS[choice - 1]}")" ;;
+      PREFIX="${ENVS[choice - 1]}" ;;
   esac
 else
   ENV_NAME="$DEFAULT_ENV"
 fi
-check_name "$ENV_NAME"
+# 按编号选的环境已经有路径，不再按名字找，否则重名时会找到另一个工具的环境。
+if [ -z "$PREFIX" ]; then
+  find_env "$ENV_NAME" JUPYTER_ENV
+  case "$ENV_NAME" in
+    /*) [ -n "$PREFIX" ] || die "没有这个环境：$ENV_NAME" ;;
+  esac
+fi
 
-PREFIX="$(env_path "$ENV_NAME" || true)"
 if [ -n "$PREFIX" ]; then
+  ENV_NAME="$(env_name "$PREFIX")"
   msg "   装进已有的环境 ${ENV_NAME}：$PREFIX"
   [ -z "$PYTHON_VERSION" ] || warn "环境已存在，PYTHON_VERSION 没有生效"
 else
   if [ -z "$PYTHON_VERSION" ] && [ -t 0 ]; then
     read -r -p "# Python 版本，直接回车用 ${DEFAULT_PYTHON}：" PYTHON_VERSION || PYTHON_VERSION=""
   fi
+  check_name "$ENV_NAME"
   [ -n "$PYTHON_VERSION" ] || PYTHON_VERSION="$DEFAULT_PYTHON"
   [[ "$PYTHON_VERSION" =~ ^3\.[0-9]+(\.[0-9]+)?$ ]] || die "Python 版本写成 3.13 这样的形式，现在是：$PYTHON_VERSION"
   msg "   新建环境 ${ENV_NAME}，Python $PYTHON_VERSION"

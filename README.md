@@ -59,6 +59,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubb
 
 `jupyterlab` 和 `jupyter-kernel` 两个脚本要先部署 micromamba 或 Miniconda。两者都装了时，两边的环境都会列出来，新建环境用 Micromamba；只想用其中一个时设置 `CONDA_TOOL=conda` 或 `CONDA_TOOL=micromamba`。
 
+两边有同名的环境时（两边的根环境都叫 base），在菜单里按编号选；用 `JUPYTER_ENV` 或 `KERNEL_ENV` 指定时写环境的完整路径，例如 `JUPYTER_ENV=$HOME/miniconda3/envs/rnaseq`。只写名字分不清是哪一个，脚本会报错停下。
+
 检查装没装时，除了这些环境，还会看 PATH 里有没有 `jupyter-lab`。它不在任何环境里时，卸载菜单显示“已安装”，但脚本不能卸载它，只说明它在哪里：管理员装在 `/usr/local/bin` 这类系统目录里的，由管理员管理；自己用 pip 装的，给出卸载命令。
 
 `jupyterlab` 脚本按 JupyterLab 官方文档从 conda-forge 安装。运行时列出现有环境，可以选一个，也可以新建；直接回车就装进环境 `jupyter`，没有这个环境时新建。新建环境时询问 Python 版本，直接回车用 3.13。不想被询问时用环境变量指定：
