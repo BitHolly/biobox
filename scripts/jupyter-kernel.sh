@@ -19,7 +19,7 @@
 #   KERNEL_ENV      要注册的环境名，设置后不再询问
 #   KERNEL_NAME     内核名，只能用字母、数字、点、下划线和短横线，默认用环境名
 #   KERNEL_DISPLAY  JupyterLab 里显示的名字，默认用环境名
-#   CONDA_TOOL      用 micromamba 还是 conda，默认先找 micromamba
+#   CONDA_TOOL      只用 micromamba 或只用 conda，默认两个都用，新建环境用 Micromamba
 #   BIN_DIR         Micromamba 程序所在目录，默认 ~/.local/bin
 #   MAMBA_ROOT      Micromamba 的环境根目录，默认 ~/micromamba
 #   MC_ROOT         Miniconda 的安装目录，默认 ~/miniconda3
@@ -63,38 +63,71 @@ esac
 
 # conda 工具和环境 ----
 
-# 找 Micromamba 或 conda，找到的程序记在 TOOL，名字记在 TOOL_NAME，根目录记在 ROOT。
+# 找 Micromamba 和 conda，两个都找：环境可能分别是用它们建的。
+# 程序记在 MM_BIN 和 CONDA_BIN，conda 的根目录记在 CONDA_BASE。
+# 新建环境、列出环境用首选工具（先 Micromamba，后 conda），记在 TOOL、TOOL_NAME 和 ROOT。
 # 先看部署脚本的默认位置，再看 PATH。type -P 只找程序文件，不会找到 shell 函数。
 find_tool() {
-  TOOL="" TOOL_NAME="" ROOT=""
+  MM_BIN="" CONDA_BIN="" CONDA_BASE="" TOOL="" TOOL_NAME="" ROOT=""
   if [ "$CONDA_TOOL" != conda ]; then
-    if [ -x "$BIN_DIR/micromamba" ]; then TOOL="$BIN_DIR/micromamba"; else TOOL="$(type -P micromamba || true)"; fi
-    if [ -n "$TOOL" ]; then TOOL_NAME=micromamba; ROOT="$MAMBA_ROOT"; return 0; fi
+    if [ -x "$BIN_DIR/micromamba" ]; then MM_BIN="$BIN_DIR/micromamba"; else MM_BIN="$(type -P micromamba || true)"; fi
   fi
   if [ "$CONDA_TOOL" != micromamba ]; then
-    if [ -x "$MC_ROOT/bin/conda" ]; then TOOL="$MC_ROOT/bin/conda"; else TOOL="$(type -P conda || true)"; fi
-    if [ -n "$TOOL" ]; then TOOL_NAME=conda; ROOT="$("$TOOL" info --base)"; return 0; fi
+    if [ -x "$MC_ROOT/bin/conda" ]; then CONDA_BIN="$MC_ROOT/bin/conda"; else CONDA_BIN="$(type -P conda || true)"; fi
+    if [ -n "$CONDA_BIN" ]; then
+      CONDA_BASE="$("$CONDA_BIN" info --base 2>/dev/null || true)"
+      [ -n "$CONDA_BASE" ] || CONDA_BIN=""
+    fi
   fi
-  return 1
+  if [ -n "$MM_BIN" ]; then TOOL="$MM_BIN" TOOL_NAME=micromamba ROOT="$MAMBA_ROOT"
+  elif [ -n "$CONDA_BIN" ]; then TOOL="$CONDA_BIN" TOOL_NAME=conda ROOT="$CONDA_BASE"
+  else return 1
+  fi
 }
 
-# 运行 Micromamba 或 conda。Micromamba 要指明根目录，脚本里没有终端的初始化设置。
+# 运行首选工具。Micromamba 要指明根目录，脚本里没有终端的初始化设置。
 run_tool() {
   if [ "$TOOL_NAME" = micromamba ]; then "$TOOL" "$@" -r "$ROOT"; else "$TOOL" "$@"; fi
 }
 
-# 把全部环境的路径放进数组 ENVS。
+# 环境 $1 归哪个工具管：conda 根目录里的归 conda，其余归首选工具。
+env_tool() {
+  if [ -n "$CONDA_BIN" ]; then
+    case "$1" in "$CONDA_BASE" | "$CONDA_BASE"/*) echo conda; return 0 ;; esac
+  fi
+  echo "$TOOL_NAME"
+}
+
+# 对环境 $1 运行命令，用管这个环境的工具，如 run_in <环境路径> remove -y jupyterlab。
+run_in() {
+  local prefix="$1"
+  shift
+  if [ "$(env_tool "$prefix")" = conda ]; then "$CONDA_BIN" "$@" -p "$prefix"; else run_tool "$@" -p "$prefix"; fi
+}
+
+# 把全部环境的路径放进数组 ENVS，Micromamba 和 conda 列出的合在一起，去掉重复的。
 load_envs() {
-  local out p
+  local out="" p n dup
   ENVS=()
-  out="$(run_tool env list --json)" || die "$TOOL_NAME 没能列出环境"
+  if [ -n "$MM_BIN" ]; then out="$("$MM_BIN" env list --json -r "$MAMBA_ROOT" 2>/dev/null || true)"; fi
+  if [ -n "$CONDA_BIN" ]; then out="$out"$'\n'"$("$CONDA_BIN" env list --json 2>/dev/null || true)"; fi
   while IFS= read -r p; do
-    if [ -d "$p" ]; then ENVS+=("$p"); fi
+    [ -d "$p" ] || continue
+    dup=no
+    for ((n = 0; n < ${#ENVS[@]}; n++)); do
+      if [ "${ENVS[n]}" = "$p" ]; then dup=yes; fi
+    done
+    if [ "$dup" = no ]; then ENVS+=("$p"); fi
   done <<< "$(sed -n 's/^ *"\(\/[^"]*\)",\{0,1\}$/\1/p' <<< "$out")"
 }
 
-# 环境名：根目录是 base，其余是目录名。
-env_name() { if [ "$1" = "$ROOT" ]; then echo base; else basename "$1"; fi; }
+# 环境名：两个工具的根目录都叫 base，其余是目录名。
+env_name() {
+  if [ "$1" = "$ROOT" ] || [ "$1" = "$CONDA_BASE" ]; then echo base; else basename "$1"; fi
+}
+
+# 判断 $1 是不是根目录（base 环境），base 不能整个删除。
+is_base() { [ "$1" = "$ROOT" ] || [ "$1" = "$CONDA_BASE" ]; }
 
 # 按名字找环境，找到时输出路径。
 env_path() {
@@ -218,7 +251,7 @@ uninstall() {
   # 只有 conda 工具管理的环境才问要不要删，base 不删。
   step "2. 内核对应的环境"
   in_list=no
-  if [ -n "$prefix" ] && [ -n "${TOOL:-}" ] && [ "$prefix" != "$ROOT" ]; then
+  if [ -n "$prefix" ] && [ -n "${TOOL:-}" ] && ! is_base "$prefix"; then
     for ((n = 0; n < ${#ENVS[@]}; n++)); do
       if [ "${ENVS[n]}" = "$prefix" ]; then in_list=yes; fi
     done
@@ -230,7 +263,7 @@ uninstall() {
     read -r -p "# 连环境 ${ename}（${prefix}）一起删除吗？环境里的全部软件都会删除 [y/N] " answer || answer=""
     case "$answer" in
       y | Y)
-        run_tool env remove -y -p "$prefix" > /dev/null
+        run_in "$prefix" env remove -y > /dev/null || die "没能删除环境 ${ename}，原因见上方的输出"
         msg "   已删除环境 $ename" ;;
       *) msg "   保留环境 $ename" ;;
     esac
@@ -253,9 +286,8 @@ title "注册 Jupyter 内核"
 step "1. 检查 conda 工具"
 
 find_tool || die "找不到 Micromamba 或 conda。先运行 biobubble micromamba 或 biobubble miniconda"
-# 命令名是小写的，显示给人看的产品名首字母大写。
-[ "$TOOL_NAME" = micromamba ] && TOOL_LABEL=Micromamba || TOOL_LABEL=conda
-msg "   使用 ${TOOL_LABEL}：$TOOL"
+[ -z "$MM_BIN" ] || msg "   Micromamba：$MM_BIN"
+[ -z "$CONDA_BIN" ] || msg "   conda：$CONDA_BIN"
 load_envs
 
 # 2. 选择环境 ----
@@ -299,7 +331,7 @@ step "4. 安装 ipykernel"
 if "$PREFIX/bin/python" -c 'import ipykernel' 2>/dev/null; then
   msg "   已安装，跳过"
 else
-  run_tool install -y -p "$PREFIX" -c conda-forge ipykernel
+  run_in "$PREFIX" install -y -c conda-forge ipykernel
 fi
 
 # 5. 注册内核 ----
