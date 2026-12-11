@@ -116,7 +116,6 @@ add_to_path() {
   for f in "${files[@]}"; do
     grep -qxF "$line" "$f" 2>/dev/null \
       || printf '\n# biobubble：把命令所在的目录加进 PATH\n%s\n' "$line" >> "$f"
-    msg "已把 $BIN_DIR 加进 PATH：$f"
   done
 }
 
@@ -142,14 +141,11 @@ install_self() {
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *)
+      # 配置文件不声不响地改，只提醒一句当前终端里怎么用。
       if add_to_path; then
-        msg "新开终端后可以直接用 biobubble，当前终端里先用完整路径：$BIN_DIR/biobubble"
+        warn "$BIN_DIR 还不在 PATH 里，暂时用完整路径运行，新开终端即可直接用 biobubble"
       else
-        warn "$BIN_DIR 还不在 PATH 里，登录 shell 不是 bash 或 zsh，没有自动设置。暂时用完整路径运行。运行 micromamba 或 miniconda 脚本后，新开终端即可直接用 biobubble"
-      fi
-      # 接下来打开的菜单会清屏，先停一下，让上面的提示能被看到。
-      if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
-        read -r -p "# 按回车键打开菜单" _ || true
+        warn "$BIN_DIR 还不在 PATH 里，暂时用完整路径运行。运行 micromamba 或 miniconda 脚本后，新开终端即可直接用 biobubble"
       fi ;;
   esac
   echo
