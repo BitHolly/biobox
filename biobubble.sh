@@ -124,6 +124,8 @@ add_to_path() {
 install_self() {
   # BIN_DIR 会写进 shell 配置，必须是绝对路径。
   case "$BIN_DIR" in /*) ;; *) die "BIN_DIR 要写绝对路径，现在是：$BIN_DIR" ;; esac
+  # 命令是指向 BB_HOME 的链接，写成相对路径时链接会指错地方。
+  case "$BB_HOME" in /*) ;; *) die "BB_HOME 要写绝对路径，现在是：$BB_HOME" ;; esac
   if [ -d "$BB_HOME/scripts" ]; then
     msg "已安装在 ${BB_HOME}，改为更新"
     bash "$BB_HOME/biobubble.sh" update
@@ -133,7 +135,7 @@ install_self() {
     msg "安装到 $BB_HOME"
     mkdir -p "$(dirname "$BB_HOME")"
     fetch "$BB_HOME.tmp.$$"
-    mv "$BB_HOME.tmp.$$" "$BB_HOME"
+    mv "$BB_HOME.tmp.$$" "$BB_HOME" || { rm -rf "$BB_HOME.tmp.$$"; die "没能建立安装目录 $BB_HOME"; }
   fi
   mkdir -p "$BIN_DIR"
   ln -sf "$BB_HOME/biobubble.sh" "$BIN_DIR/biobubble"
@@ -159,9 +161,20 @@ update() {
     # 压缩包安装的没有 git，下载新版后整体替换。
     # 用 -ef 比较：ROOT 是解析过链接的路径，BB_HOME 的路径里可能有链接。
     # 用改名替换，正在运行的旧脚本读的仍是原来的文件。
+    # 每一步都自己检查成败：菜单在 if 的条件里调用 update，这时 set -e 不起作用，
+    # 命令失败了也会接着往下执行。
     fetch "$ROOT.new.$$"
-    mv "$ROOT" "$ROOT.old.$$"
-    mv "$ROOT.new.$$" "$ROOT"
+    if ! mv "$ROOT" "$ROOT.old.$$"; then
+      rm -rf "$ROOT.new.$$"
+      die "没能移开旧版本 ${ROOT}，没有更新"
+    fi
+    if ! mv "$ROOT.new.$$" "$ROOT"; then
+      # 换不上新版本，把旧版本放回去。
+      mv "$ROOT.old.$$" "$ROOT" \
+        || die "更新失败，旧版本也没能放回去。把 $ROOT.old.$$ 改名为 $ROOT 即可恢复"
+      rm -rf "$ROOT.new.$$"
+      die "没能换上新版本，已恢复旧版本，没有更新"
+    fi
     rm -rf "$ROOT.old.$$"
   else
     die "$ROOT 既不是 git 仓库，也不是安装目录，不能自动更新"
