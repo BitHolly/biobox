@@ -82,6 +82,15 @@ has_git() {
   [ "$(uname -s)" != Darwin ] || xcode-select -p >/dev/null 2>&1
 }
 
+# 解压成功不代表内容完整。空目录下的 *.sh 不会展开，也会在文件检查时失败。
+validate_release() {
+  local dir="$1" f
+  [ -d "$dir/scripts" ] && [ ! -L "$dir/scripts" ] || return 1
+  for f in "$dir/biobubble.sh" "$dir"/scripts/*.sh; do
+    [ -f "$f" ] && [ -s "$f" ] && [ ! -L "$f" ] && bash -n "$f" || return 1
+  done
+}
+
 # 把工具箱下载到目录 $1。
 # 优先用 git clone，以后能 git pull 更新；没有 git 时下载压缩包。
 # 失败时删掉下载到一半的目录。
@@ -94,6 +103,7 @@ fetch() {
     curl -fsSL --retry 3 "$BB_TARBALL" | tar -xz --strip-components 1 -C "$1" \
       || { rm -rf "$1"; die "下载失败，检查网络能否访问 $BB_TARBALL"; }
   fi
+  validate_release "$1" || { rm -rf "$1"; die "新版文件缺失或语法错误，已停止安装或更新"; }
 }
 
 # 把 BIN_DIR 加进 PATH：在登录 shell 的配置文件里写一行，新开的终端就能直接用 biobubble。
@@ -132,10 +142,12 @@ install_self() {
   elif [ -e "$BB_HOME" ]; then
     die "$BB_HOME 已存在，但里面不是工具箱。确认不再需要后删除它，或用 BB_HOME 换一个目录"
   else
+    local stage
     msg "安装到 $BB_HOME"
     mkdir -p "$(dirname "$BB_HOME")"
-    fetch "$BB_HOME.tmp.$$"
-    mv "$BB_HOME.tmp.$$" "$BB_HOME" || { rm -rf "$BB_HOME.tmp.$$"; die "没能建立安装目录 $BB_HOME"; }
+    stage="$(mktemp -d "$BB_HOME.tmp.XXXXXXXX")" || die "无法创建安装临时目录"
+    fetch "$stage"
+    mv "$stage" "$BB_HOME" || { rm -rf "$stage"; die "没能建立安装目录 $BB_HOME"; }
   fi
   mkdir -p "$BIN_DIR"
   ln -sf "$BB_HOME/biobubble.sh" "$BIN_DIR/biobubble"
@@ -155,24 +167,35 @@ install_self() {
 }
 
 update() {
+  local stage target
   if [ -d "$ROOT/.git" ]; then
-    git -C "$ROOT" pull -q --ff-only || die "git pull 失败，到 $ROOT 里运行 git status 查看原因"
+    # 固定并验证即将合并的提交，避免检查和更新之间远端又有变化。
+    git -C "$ROOT" fetch -q || die "git fetch 失败，未更新"
+    target="$(git -C "$ROOT" rev-parse --verify '@{upstream}^{commit}')" || die "找不到上游分支"
+    stage="$(mktemp -d)" || die "无法创建验证目录"
+    if ! git -C "$ROOT" archive "$target" | tar -xf - -C "$stage" || ! validate_release "$stage"; then
+      rm -rf "$stage"
+      die "无法验证上游版本，未更新"
+    fi
+    rm -rf "$stage"
+    git -C "$ROOT" merge -q --ff-only "$target" || die "更新失败，到 $ROOT 里运行 git status 查看原因"
   elif [ "$ROOT" -ef "$BB_HOME" ]; then
     # 压缩包安装的没有 git，下载新版后整体替换。
     # 用 -ef 比较：ROOT 是解析过链接的路径，BB_HOME 的路径里可能有链接。
     # 用改名替换，正在运行的旧脚本读的仍是原来的文件。
     # 每一步都自己检查成败：菜单在 if 的条件里调用 update，这时 set -e 不起作用，
     # 命令失败了也会接着往下执行。
-    fetch "$ROOT.new.$$"
+    stage="$(mktemp -d "$ROOT.new.XXXXXXXX")" || die "无法创建更新临时目录"
+    fetch "$stage"
     if ! mv "$ROOT" "$ROOT.old.$$"; then
-      rm -rf "$ROOT.new.$$"
+      rm -rf "$stage"
       die "没能移开旧版本 ${ROOT}，没有更新"
     fi
-    if ! mv "$ROOT.new.$$" "$ROOT"; then
+    if ! mv "$stage" "$ROOT"; then
       # 换不上新版本，把旧版本放回去。
       mv "$ROOT.old.$$" "$ROOT" \
         || die "更新失败，旧版本也没能放回去。把 $ROOT.old.$$ 改名为 $ROOT 即可恢复"
-      rm -rf "$ROOT.new.$$"
+      rm -rf "$stage"
       die "没能换上新版本，已恢复旧版本，没有更新"
     fi
     rm -rf "$ROOT.old.$$"
@@ -427,6 +450,13 @@ menu() {
 # 命令分发 ----
 
 main() {
+  # 在安装、更新或卸载之前检查参数，避免错误命令也改动文件。
+  case "${1:-}" in
+    help | -h | --help) [ "$#" -le 2 ] || die "参数过多。用法：biobubble help [脚本]" ;;
+    update) [ "$#" -eq 1 ] || die "update 不接受参数" ;;
+    uninstall) [ "$#" -eq 2 ] || die "卸载时只指定一个脚本，例如：biobubble uninstall micromamba" ;;
+    "") [ "$#" -eq 0 ] || die "脚本名不能为空" ;;
+  esac
   ROOT="$(find_root || true)"
   if [ -z "$ROOT" ] || [ ! -d "$ROOT/scripts" ]; then
     install_self "$@"
@@ -440,7 +470,6 @@ main() {
       if [ $# -ge 2 ]; then show_help "$2"; else list; fi ;;
     update) update ;;
     uninstall)
-      [ $# -ge 2 ] || die "指定要卸载的脚本，例如：biobubble uninstall micromamba"
       local s
       s="$(script_path "$2")"
       [ -n "$(field 卸载 "$s")" ] || die "$2 不支持卸载"

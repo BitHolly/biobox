@@ -63,6 +63,46 @@ append_once() {
 
 # 检查装没装 ----
 
+# 目录存在不能证明它属于本工具。检查部署时生成的文件。
+is_install_dir() {
+  [ -d "$MAMBA_ROOT/conda-meta" ] && [ -f "$MAMBA_ROOT/etc/profile.d/mamba.sh" ] &&
+    [ ! -x "$MAMBA_ROOT/bin/conda" ]
+}
+
+# pwd -P 解析软链接，但在不区分大小写的磁盘上，同一目录仍可能有多种写法。
+# 从用户主目录逐级检查到 /。无法确认时也不允许删除。
+can_delete_dir() {
+  local ancestor
+  ancestor="$(cd -P "$HOME" && pwd -P)" || return 1
+  while [ -n "$ancestor" ]; do
+    [ "$1" -ef "$ancestor" ] && return 1
+    ancestor="${ancestor%/*}"
+  done
+  [ ! "$1" -ef / ]
+}
+
+# 先验证两份配置里的标记，避免结束标记缺失时把后续个人设置一起删掉。
+check_uninstall() {
+  local dir f
+  if [ -e "$MAMBA_ROOT" ] || [ -L "$MAMBA_ROOT" ]; then
+    dir="$MAMBA_ROOT"
+    while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+    if [ -L "$dir" ] || ! is_install_dir; then
+      die "无法确认 $MAMBA_ROOT 是 Micromamba 的安装目录，已停止卸载"
+    fi
+    can_delete_dir "$dir" || die "不能删除用户目录或它的上级目录：$dir"
+  fi
+
+  for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
+    [ -f "$f" ] || continue
+    awk '
+      /^# >>> mamba initialize >>>$/ { if (inside) exit 1; inside = 1 }
+      /^# <<< mamba initialize <<<$/ { if (!inside) exit 1; inside = 0 }
+      END { if (inside) exit 1 }
+    ' "$f" || die "$f 里的 Micromamba 初始化标记不完整或无法读取，已停止卸载"
+  done
+}
+
 # 程序、根目录和初始化代码，有一样就算已安装。--status 和卸载都用它判断。
 # 初始化代码可能在 ~/.bash_profile（macOS）或 ~/.bashrc（Linux）里，找到的文件记在 INIT_FILES。
 installed() {
@@ -71,7 +111,7 @@ installed() {
   for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
     if grep -q '>>> mamba initialize >>>' "$f" 2>/dev/null; then INIT_FILES="$INIT_FILES $f"; fi
   done
-  [ -e "$MM" ] || [ -d "$MAMBA_ROOT" ] || [ -n "$INIT_FILES" ]
+  [ -e "$MM" ] || is_install_dir || [ -n "$INIT_FILES" ]
 }
 
 # 卸载 ----
@@ -79,7 +119,7 @@ installed() {
 # 前 4 步按 mamba 官方文档的卸载步骤（2026-12-09 读取），再撤销本脚本额外做的改动。
 # 不删 ~/.biobubble.sh：它是工具箱的终端设置，biobubble 命令的 PATH 也靠它。
 uninstall() {
-  local answer envs_txt f
+  local answer envs_txt f tmp
   case "$MAMBA_ROOT" in
     "" | / | "$HOME" | "$HOME/") die "MAMBA_ROOT 不能是 ${MAMBA_ROOT}，已停止卸载" ;;
   esac
@@ -90,6 +130,7 @@ uninstall() {
     exit 0
   fi
 
+  check_uninstall
   title "卸载 Micromamba"
   printf '#\n'
   # 只列出实际存在的东西。
@@ -114,11 +155,13 @@ uninstall() {
     "$MM" shell deinit -s bash -r "$MAMBA_ROOT" > /dev/null
   else
     # 程序已经不在，用不了官方的 deinit，就照它的做法删掉标记之间的代码块。
-    for f in $INIT_FILES; do
-      sed '/^# >>> mamba initialize >>>$/,/^# <<< mamba initialize <<<$/d' "$f" > "$f.tmp"
-      # 用 cat 写回，不用 mv：配置文件是指向别处的链接时，mv 会把链接换成普通文件。
-      cat "$f.tmp" > "$f"
-      rm -f "$f.tmp"
+    for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
+      grep -q '^# >>> mamba initialize >>>$' "$f" 2>/dev/null || continue
+      tmp="$(mktemp)"
+      sed '/^# >>> mamba initialize >>>$/,/^# <<< mamba initialize <<<$/d' "$f" > "$tmp"
+      # 保留原配置文件的权限和软链接。
+      cat "$tmp" > "$f"
+      rm -f "$tmp"
     done
   fi
 
@@ -130,7 +173,7 @@ uninstall() {
   fi
 
   step "3. 删除根目录"
-  rm -rf "$MAMBA_ROOT"
+  if [ -d "$MAMBA_ROOT" ]; then rm -rf "$MAMBA_ROOT"; fi
   # conda 在这个文件里登记环境位置，去掉已删除环境的记录。
   envs_txt="$HOME/.conda/environments.txt"
   if [ -f "$envs_txt" ]; then
@@ -152,6 +195,8 @@ uninstall() {
 }
 
 # 不认识的参数要报错：写错的 --uninstall 不能被当成安装。
+[ "$#" -le 1 ] || die "参数过多：$*"
+[ "$#" -eq 0 ] || [ -n "$1" ] || die "参数不能为空"
 case "${1:-}" in
   "") ;;
   --uninstall) uninstall; exit 0 ;;

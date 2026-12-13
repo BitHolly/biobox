@@ -40,6 +40,8 @@ die()  { printf '%s# 错误：%s%s\n' "$C_ERR" "$*" "$C_OFF" >&2; exit 1; }
 # 1. 选择镜像 ----
 
 # 从菜单运行时没有参数，在终端里让用户选。
+[ "$#" -le 1 ] || die "参数过多：$*"
+[ "$#" -eq 0 ] || [ -n "$1" ] || die "参数不能为空"
 choice="${1:-}"
 if [ -z "$choice" ]; then
   [ -t 0 ] || die "指定 official、tuna 或 pku，例如：bash mirror.sh tuna"

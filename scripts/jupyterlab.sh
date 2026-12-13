@@ -76,8 +76,8 @@ find_tool() {
   if [ "$CONDA_TOOL" != micromamba ]; then
     if [ -x "$MC_ROOT/bin/conda" ]; then CONDA_BIN="$MC_ROOT/bin/conda"; else CONDA_BIN="$(type -P conda || true)"; fi
     if [ -n "$CONDA_BIN" ]; then
-      CONDA_BASE="$("$CONDA_BIN" info --base 2>/dev/null || true)"
-      [ -n "$CONDA_BASE" ] || CONDA_BIN=""
+      CONDA_BASE="$("$CONDA_BIN" info --base)" || die "无法查询 conda 根目录"
+      [ -d "$CONDA_BASE" ] || die "找不到 conda 根目录：$CONDA_BASE"
     fi
   fi
   if [ -n "$MM_BIN" ]; then TOOL="$MM_BIN" TOOL_NAME=micromamba ROOT="$MAMBA_ROOT"
@@ -91,12 +91,17 @@ run_tool() {
   if [ "$TOOL_NAME" = micromamba ]; then "$TOOL" "$@" -r "$ROOT"; else "$TOOL" "$@"; fi
 }
 
-# 环境 $1 归哪个工具管：conda 根目录里的归 conda，其余归首选工具。
+# 两个工具共用环境登记文件。用目录身份比较，兼容软链接、末尾的 / 和大小写差异。
+is_base() {
+  [ "$1" -ef "$MAMBA_ROOT" ] || [ "$1" -ef "$MC_ROOT" ] || [ "$1" -ef "$CONDA_BASE" ]
+}
+
 env_tool() {
-  if [ -n "$CONDA_BIN" ]; then
-    case "$1" in "$CONDA_BASE" | "$CONDA_BASE"/*) echo conda; return 0 ;; esac
+  if [ -n "$CONDA_BIN" ] && { [ "$1" -ef "$CONDA_BASE" ] || [ "$(dirname "$1")" -ef "$CONDA_BASE/envs" ]; }; then
+    echo conda
+  else
+    echo "$TOOL_NAME"
   fi
-  echo "$TOOL_NAME"
 }
 
 # 对环境 $1 运行命令，用管这个环境的工具，如 run_in <环境路径> remove -y jupyterlab。
@@ -106,37 +111,125 @@ run_in() {
   if [ "$(env_tool "$prefix")" = conda ]; then "$CONDA_BIN" "$@" -p "$prefix"; else run_tool "$@" -p "$prefix"; fi
 }
 
-# 把全部环境的路径放进数组 ENVS，Micromamba 和 conda 列出的合在一起，去掉重复的。
-load_envs() {
-  local out="" p n dup
-  ENVS=()
-  if [ -n "$MM_BIN" ]; then out="$("$MM_BIN" env list --json -r "$MAMBA_ROOT" 2>/dev/null || true)"; fi
-  if [ -n "$CONDA_BIN" ]; then out="$out"$'\n'"$("$CONDA_BIN" env list --json 2>/dev/null || true)"; fi
+# 只取工具返回的指定路径数组。纯 Micromamba 环境可能还没有 Python 或 jq。
+# 不接受不完整的数组或无法识别的转义，解析失败不能当成没有环境。
+path_array() {
+  # conda 会把中文路径写成 Unicode 转义，用它自带的 Python 解码。
+  if [ -n "$CONDA_BASE" ] && [ -x "$CONDA_BASE/bin/python" ]; then
+    "$CONDA_BASE/bin/python" -I -c '
+import json, sys
+paths = json.load(sys.stdin)[sys.argv[1]]
+if not isinstance(paths, list):
+    sys.exit(1)
+for p in paths:
+    if not isinstance(p, str) or not p.startswith("/") or any(c in p for c in "\r\n\0"):
+        sys.exit(1)
+    print(p)
+' "$1"
+    return
+  fi
+  awk -v key="$1" '
+    { json = json $0 " " }
+    END {
+      if (json !~ /^[[:space:]]*\{/ || json !~ /\}[[:space:]]*$/ ||
+          !match(json, "\"" key "\"[[:space:]]*:[[:space:]]*\\[")) exit 1
+      s = substr(json, RSTART + RLENGTH)
+      sub(/^[[:space:]]*/, "", s)
+      if (s ~ /^\]/) exit 0
+      while (match(s, /^"\/[^"\\]*"/)) {
+        print substr(s, 2, RLENGTH - 2)
+        s = substr(s, RLENGTH + 1)
+        if (s ~ /^[[:space:]]*\]/) exit 0
+        if (!sub(/^[[:space:]]*,[[:space:]]*/, "", s)) exit 1
+      }
+      exit 1
+    }'
+}
+
+env_dirs() {
+  local info key
+  if [ "$1" = conda ]; then
+    key=envs_dirs
+    info="$("$CONDA_BIN" info --json)" || return 1
+  else
+    key="envs directories"
+    info="$("$MM_BIN" info --json -r "$MAMBA_ROOT")" || return 1
+  fi
+  path_array "$key" <<< "$info"
+}
+
+# pwd -P 解析软链接，但在不区分大小写的磁盘上，同一目录仍可能有多种写法。
+# 从用户主目录逐级检查到 /。无法确认时也不允许删除。
+can_delete_dir() {
+  local ancestor
+  ancestor="$(cd -P "$HOME" && pwd -P)" || return 1
+  while [ -n "$ancestor" ]; do
+    [ "$1" -ef "$ancestor" ] && return 1
+    ancestor="${ancestor%/*}"
+  done
+  [ ! "$1" -ef / ]
+}
+
+# 只删除已知环境目录下的独立环境。共享登记文件里也可能有另一套发行版的根目录。
+can_remove_env() {
+  local parent dirs d
+  is_base "$1" && return 1
+  can_delete_dir "$1" || return 1
+  [ -f "$1/conda-meta/history" ] && [ ! -d "$1/envs" ] && [ ! -L "$1" ] || return 1
+  parent="$(dirname "$1")"
+  dirs="$(env_dirs "$(env_tool "$1")")" || return 1
+  while IFS= read -r d; do
+    if [ "$parent" -ef "$d" ]; then return 0; fi
+  done <<< "$dirs"
+  return 1
+}
+
+remove_env() {
+  run_in "$1" env remove -y || die "没能删除环境 $1"
+  [ ! -e "$1/conda-meta/history" ] && [ ! -e "$1/bin/jupyter-lab" ] || die "环境 $1 仍然存在"
+}
+
+add_envs() {
+  local paths p n parent
+  paths="$(path_array envs <<< "$1")" || die "无法解析环境列表，已停止操作"
   while IFS= read -r p; do
     [ -d "$p" ] || continue
-    dup=no
+    parent="$(dirname "$p")"
+    case "$CONDA_TOOL" in
+      micromamba) if [ "$p" -ef "$MC_ROOT" ] || [ "$parent" -ef "$MC_ROOT/envs" ]; then continue; fi ;;
+      conda) if [ "$p" -ef "$MAMBA_ROOT" ] || [ "$parent" -ef "$MAMBA_ROOT/envs" ]; then continue; fi ;;
+    esac
     for ((n = 0; n < ${#ENVS[@]}; n++)); do
-      if [ "${ENVS[n]}" = "$p" ]; then dup=yes; fi
+      if [ "${ENVS[n]}" -ef "$p" ]; then continue 2; fi
     done
-    if [ "$dup" = no ]; then ENVS+=("$p"); fi
-  done <<< "$(sed -n 's/^ *"\(\/[^"]*\)",\{0,1\}$/\1/p' <<< "$out")"
+    ENVS+=("$p")
+  done <<< "$paths"
 }
 
-# 环境名：两个工具的根目录都叫 base，其余是目录名。
+load_envs() {
+  local out
+  ENVS=()
+  if [ -n "$MM_BIN" ]; then
+    out="$("$MM_BIN" env list --json -r "$MAMBA_ROOT")" || die "无法查询 Micromamba 环境列表"
+    add_envs "$out"
+  fi
+  if [ -n "$CONDA_BIN" ]; then
+    out="$("$CONDA_BIN" env list --json)" || die "无法查询 conda 环境列表"
+    add_envs "$out"
+  fi
+}
+
 env_name() {
-  if [ "$1" = "$ROOT" ] || [ "$1" = "$CONDA_BASE" ]; then echo base; else basename "$1"; fi
+  if is_base "$1"; then echo base; else basename "$1"; fi
 }
 
-# 判断 $1 是不是根目录（base 环境），base 不能整个删除。
-is_base() { [ "$1" = "$ROOT" ] || [ "$1" = "$CONDA_BASE" ]; }
-
-# 按名字找环境，找到时输出路径。
-env_path() {
-  local n
-  for ((n = 0; n < ${#ENVS[@]}; n++)); do
-    if [ "$(env_name "${ENVS[n]}")" = "$1" ]; then echo "${ENVS[n]}"; return 0; fi
-  done
-  return 1
+# 名字按文件系统的规则比较，避免在不区分大小写的卷上把 Jupyter 当成新环境。
+matches_env() {
+  case "$2" in
+    /*) [ "$1" -ef "$2" ] ;;
+    */* | . | ..) return 1 ;;
+    *) if is_base "$1"; then [ "$2" = base ]; else [ "$1" -ef "$(dirname "$1")/$2" ]; fi ;;
+  esac
 }
 
 # 按名字或完整路径找环境，路径放进 PREFIX，没找到时 PREFIX 为空。
@@ -146,20 +239,37 @@ find_env() {
   local n hits=0
   PREFIX=""
   for ((n = 0; n < ${#ENVS[@]}; n++)); do
-    case "$1" in
-      /*) [ "${ENVS[n]}" = "${1%/}" ] || continue ;;
-      *) [ "$(env_name "${ENVS[n]}")" = "$1" ] || continue ;;
-    esac
+    matches_env "${ENVS[n]}" "$1" || continue
     hits=$((hits + 1))
     [ -n "$PREFIX" ] || PREFIX="${ENVS[n]}"
   done
   if [ "$hits" -gt 1 ]; then
     warn "有 $hits 个环境都叫 $1："
     for ((n = 0; n < ${#ENVS[@]}; n++)); do
-      if [ "$(env_name "${ENVS[n]}")" = "$1" ]; then msg "   ${ENVS[n]}"; fi
+      if matches_env "${ENVS[n]}" "$1"; then msg "   ${ENVS[n]}"; fi
     done
     die "分不清要用哪一个。在菜单里按编号选，或者把 $2 写成环境的完整路径"
   fi
+}
+
+# create -y 可能先删除同名环境。检查所有候选目录，独占新目录后用 -p 指定它。
+reserve_prefix() {
+  local dirs d
+  dirs="$(env_dirs "$TOOL_NAME")" || die "无法读取环境目录"
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    if [ -e "$d/$1" ] || [ -L "$d/$1" ]; then
+      die "环境列表里没有 $1，但 $d/$1 已存在。请检查目录或换一个名字"
+    fi
+  done <<< "$dirs"
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    mkdir -p "$d" 2>/dev/null && [ -w "$d" ] || continue
+    PREFIX="$d/$1"
+    mkdir "$PREFIX" || die "无法创建新目录 $PREFIX，已停止安装"
+    return 0
+  done <<< "$dirs"
+  die "没有可写的环境目录"
 }
 
 # 判断 $1 是不是 1 到 $2 之间的编号。
@@ -206,12 +316,36 @@ show_other_lab() {
   esac
 }
 
+# 启动文件也可能来自 pip。只有安装记录能确认环境管理器管理这个包。
+has_lab_record() {
+  local record
+  for record in "$1"/conda-meta/jupyterlab-[0-9]*.json; do
+    if [ -f "$record" ] && grep -Eq '"name"[[:space:]]*:[[:space:]]*"jupyterlab"' "$record"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 自定义目录可能还放着其他文件。只清理用户目录里 Jupyter 专用的标准目录。
+cleanup_dir() {
+  local home dir
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  home="$(cd -P "$HOME" && pwd -P)" || return 1
+  dir="$(cd -P "$1" && pwd -P)" || return 1
+  case "$dir" in
+    "$home/.jupyter" | "$home/.config/jupyter" | "$home/.local/share/jupyter" | \
+    "$home/Library/Jupyter" | "$home/Library/Application Support/Jupyter") printf '%s\n' "$dir" ;;
+    *) return 1 ;;
+  esac
+}
+
 # 卸载 ----
 
 # JupyterLab 官方文档没有卸载步骤，这里按安装反着做：
 # 移除软件包（或删除整个环境），再按需删除配置和数据目录。
 uninstall() {
-  local prefix name answer choice n d config_dir data_dir dirs=()
+  local prefix name answer choice n d path config_dir data_dir dirs=()
   [ -t 0 ] || die "卸载要在终端里运行并确认"
 
   if ! installed; then
@@ -240,8 +374,8 @@ uninstall() {
   name="$(env_name "$prefix")"
 
   # 配置和数据目录的位置随系统和版本变化，趁 jupyter 还在先问它。
-  config_dir="$("$prefix/bin/jupyter" --config-dir 2>/dev/null || true)"
-  data_dir="$("$prefix/bin/jupyter" --data-dir 2>/dev/null || true)"
+  config_dir="$("$prefix/bin/jupyter" --config-dir 2>/dev/null)" || config_dir=""
+  data_dir="$("$prefix/bin/jupyter" --data-dir 2>/dev/null)" || data_dir=""
 
   msg "将移除环境 ${name}（${prefix}）里的 JupyterLab"
   read -r -p "# 确认卸载吗？[y/N] " answer || answer=""
@@ -252,24 +386,30 @@ uninstall() {
 
   step "1. 移除 JupyterLab"
   answer=""
-  if ! is_base "$prefix"; then
+  if can_remove_env "$prefix"; then
     read -r -p "# 连环境 $name 一起删除吗？环境里的其他软件也会删除 [y/N] " answer || answer=""
   fi
   case "$answer" in
     y | Y)
-      run_in "$prefix" env remove -y > /dev/null || die "没能删除环境 ${name}，原因见上方的输出"
+      remove_env "$prefix"
       msg "   已删除环境 $name" ;;
     *)
-      run_in "$prefix" remove -y jupyterlab > /dev/null || die "没能移除 JupyterLab，原因见上方的输出"
+      has_lab_record "$prefix" || die "找不到 JupyterLab 的 conda 安装记录。若用 pip 安装，请在这个环境里运行 python -m pip uninstall jupyterlab"
+      run_in "$prefix" remove -y jupyterlab || die "没能移除 JupyterLab，原因见上方的输出"
+      if [ -e "$prefix/bin/jupyter-lab" ] || has_lab_record "$prefix"; then
+        die "环境里仍有 JupyterLab，已停止清理配置和数据"
+      fi
       msg "   已从环境 $name 移除 JupyterLab，环境保留" ;;
   esac
 
   step "2. 配置和数据目录"
   for d in "$config_dir" "$data_dir"; do
-    case "$d" in
-      "" | / | "$HOME" | "$HOME/") continue ;;
-      /*) if [ -d "$d" ]; then dirs+=("$d"); fi ;;
-    esac
+    [ -d "$d" ] || continue
+    if path="$(cleanup_dir "$d")"; then
+      [ "$path" = "${dirs[0]:-}" ] || dirs+=("$path")
+    else
+      warn "保留非标准目录或链接：$d"
+    fi
   done
   if [ ${#dirs[@]} -eq 0 ]; then
     msg "   没有找到，跳过"
@@ -287,6 +427,8 @@ uninstall() {
 }
 
 # 不认识的参数要报错：写错的 --uninstall 不能被当成安装。
+[ "$#" -le 1 ] || die "参数过多：$*"
+[ "$#" -eq 0 ] || [ -n "$1" ] || die "参数不能为空"
 case "${1:-}" in
   "") ;;
   --uninstall) uninstall; exit 0 ;;
@@ -308,6 +450,7 @@ step "2. 选择环境"
 
 # 环境名只用字母、数字、点、下划线和短横线。
 check_name() {
+  case "$1" in . | .. | base | root) die "不能用 $1 新建环境" ;; esac
   [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "环境名只能用字母、数字、点、下划线和短横线，现在是：$1"
 }
 
@@ -322,7 +465,11 @@ elif [ -t 0 ]; then
     msg "   [$((n + 1))] $(env_name "${ENVS[n]}")  ${ENVS[n]}$note"
   done
   msg "   [n] 新建环境"
-  if env_path "$DEFAULT_ENV" > /dev/null; then
+  found=no
+  for ((n = 0; n < ${#ENVS[@]}; n++)); do
+    if matches_env "${ENVS[n]}" "$DEFAULT_ENV"; then found=yes; break; fi
+  done
+  if [ "$found" = yes ]; then
     hint="装进已有的环境 $DEFAULT_ENV"
   else
     hint="新建环境 $DEFAULT_ENV"
@@ -368,9 +515,11 @@ step "3. 安装 JupyterLab"
 # 官方文档的安装命令是 conda install -c conda-forge jupyterlab。
 # 同时装上 ipykernel，这个环境自己的 Python 才能在 JupyterLab 里运行。
 if [ -z "$PREFIX" ]; then
-  run_tool create -y -n "$ENV_NAME" -c conda-forge "python=$PYTHON_VERSION" jupyterlab ipykernel
-  load_envs
-  PREFIX="$(env_path "$ENV_NAME")" || die "环境 $ENV_NAME 建好了，但没有在环境列表里找到"
+  reserve_prefix "$ENV_NAME"
+  if ! run_tool create -y -p "$PREFIX" -c conda-forge "python=$PYTHON_VERSION" jupyterlab ipykernel; then
+    rmdir "$PREFIX" 2>/dev/null || true
+    die "没能创建环境 $ENV_NAME"
+  fi
 elif [ -x "$PREFIX/bin/jupyter-lab" ]; then
   msg "   已安装 JupyterLab $("$PREFIX/bin/jupyter-lab" --version)，跳过。要升级，运行 $(env_tool "$PREFIX") update -p $PREFIX jupyterlab"
 else

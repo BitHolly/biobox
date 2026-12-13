@@ -27,7 +27,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubb
 | `biobubble <脚本> [参数]` | 运行 `scripts/<脚本>.sh`，参数原样传给脚本 |
 | `biobubble help <脚本>` | 显示脚本开头的说明和可设置的环境变量 |
 | `biobubble uninstall <脚本>` | 卸载这个脚本装的东西，菜单里对应“[x] 卸载”，菜单会标出每个软件装没装。`micromamba` 和 `miniconda` 的卸载会删除全部环境，要输入 `yes` 确认 |
-| `biobubble update` | 更新工具箱：git 安装的运行 `git pull`，压缩包安装的重新下载 |
+| `biobubble update` | 下载并检查新版。Git 安装只允许快进合并，压缩包安装在检查通过后替换旧目录 |
+
+安装和更新前，工具箱会检查入口文件、脚本目录和 Bash 语法。检查失败时保留原版本。
 
 ## 现有脚本
 
@@ -51,6 +53,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubb
 
 每次运行部署脚本都会重写 `~/.biobubble.sh`，个人设置写在 `~/.biobubble.local.sh` 里。
 
+使用自定义目录时，卸载前要设置与安装时相同的 `MAMBA_ROOT` 或 `MC_ROOT`。脚本会检查安装目录里的文件和 Bash 初始化代码的起止标记。如果无法确认目录归属，或初始化标记不成对，脚本会停止卸载。脚本禁止删除用户主目录及其上级目录。
+
 在国内下载 conda 软件包慢时，用 `mirror` 脚本切换到清华或北大镜像，例如 `biobubble mirror tuna`；切回官方地址用 `biobubble mirror official`。它按官方文档改写 `~/.condarc`，Micromamba 和 Miniconda 的 conda 都会读这个文件，所以两者共用同一套镜像设置。`mirror` 会重写整个 `~/.condarc`，文件里的其他设置不会保留；第一次重写前，原文件备份为 `~/.condarc.bak`。
 
 `miniconda` 脚本按 Anaconda 官方的静默安装步骤安装 Miniconda，只用 conda-forge 和 bioconda 两个 channel，去掉了安装包自带的 defaults。打开终端时不自动进入 base 环境，用 `conda activate <环境名>` 进入。系统 bash 低于 5 时，新版 bash 装在单独的 `bash` 环境里，不改动 base。
@@ -60,6 +64,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/BitHolly/biobox/main/biobubb
 `jupyterlab` 和 `jupyter-kernel` 两个脚本要先部署 micromamba 或 Miniconda。两者都装了时，两边的环境都会列出来，新建环境用 Micromamba；只想用其中一个时设置 `CONDA_TOOL=conda` 或 `CONDA_TOOL=micromamba`。
 
 两边有同名的环境时（两边的根环境都叫 base），在菜单里按编号选；用 `JUPYTER_ENV` 或 `KERNEL_ENV` 指定时写环境的完整路径，例如 `JUPYTER_ENV=$HOME/miniconda3/envs/rnaseq`。只写名字分不清是哪一个，脚本会报错停下。
+
+脚本按文件系统的规则识别同一个目录。在不区分大小写的磁盘上，已有 `Jupyter` 环境时，直接回车会复用它。环境列表读取失败，或目标目录已存在却没有登记时，脚本会停止安装，保留原目录。
 
 检查装没装时，除了这些环境，还会看 PATH 里有没有 `jupyter-lab`。它不在任何环境里时，卸载菜单显示“已安装”，但脚本不能卸载它，只说明它在哪里：管理员装在 `/usr/local/bin` 这类系统目录里的，由管理员管理；自己用 pip 装的，给出卸载命令。
 
@@ -77,10 +83,11 @@ JUPYTER_ENV=jupyter PYTHON_VERSION=3.13 biobubble jupyterlab
 KERNEL_ENV=rnaseq KERNEL_NAME=rnaseq KERNEL_DISPLAY="RNA-seq" biobubble jupyter-kernel
 ```
 
-JupyterLab 官方文档没有卸载步骤，两个脚本的卸载按安装反着做，每一步都先询问：
+内核名不能是 `.` 或 `..`。卸载内核和 JupyterLab 时，删除环境、配置或数据都需要单独确认，默认保留。
 
-- `biobubble uninstall jupyter-kernel` 列出已注册的内核，删除选中的一个，再询问是否连对应的环境一起删除，默认不删。
-- `biobubble uninstall jupyterlab` 从环境里移除 JupyterLab，询问是否连环境一起删除，默认不删；再询问是否删除 Jupyter 的配置和数据目录，默认不删。数据目录里有已注册的内核。
+- `biobubble uninstall jupyter-kernel` 只删除菜单中选中的用户内核，保留其他目录里的同名内核。
+- `biobubble uninstall jupyterlab` 在保留环境时会核对 conda 的安装记录和卸载结果。用 pip 安装的 JupyterLab 需在对应环境中运行 `python -m pip uninstall jupyterlab`。脚本只清理用户主目录下的 Jupyter 标准目录，保留自定义目录。删除数据目录会一起删除其中的内核。
+- 只有独立环境位于环境管理器配置的环境目录下时，脚本才会询问是否删除整个环境。根环境、包含子环境的目录和无法确认归属的环境都会保留。
 
 ## 新增脚本
 
@@ -112,3 +119,7 @@ JupyterLab 官方文档没有卸载步骤，两个脚本的卸载按安装反着
 - 输出统一用 `msg`、`step`、`warn` 和 `die` 这 4 个函数，写法照 `scripts/micromamba.sh`。
 - 不认识的参数要报错退出，不能当成没有参数继续运行。
 - `biobubble.sh` 只用 bash 3.2 支持的写法，因为新 Mac 自带的 bash 是 3.2。
+
+## 回归测试
+
+在仓库根目录运行 `python3 tests/test_scripts.py -v`。测试使用 Python 标准库、临时用户目录和模拟的环境管理器。Git 更新测试只访问临时本地仓库。要指定 Bash 版本，可以运行 `TEST_BASH=/bin/bash python3 tests/test_scripts.py -v`。

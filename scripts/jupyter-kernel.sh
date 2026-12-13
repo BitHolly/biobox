@@ -75,8 +75,8 @@ find_tool() {
   if [ "$CONDA_TOOL" != micromamba ]; then
     if [ -x "$MC_ROOT/bin/conda" ]; then CONDA_BIN="$MC_ROOT/bin/conda"; else CONDA_BIN="$(type -P conda || true)"; fi
     if [ -n "$CONDA_BIN" ]; then
-      CONDA_BASE="$("$CONDA_BIN" info --base 2>/dev/null || true)"
-      [ -n "$CONDA_BASE" ] || CONDA_BIN=""
+      CONDA_BASE="$("$CONDA_BIN" info --base)" || die "无法查询 conda 根目录"
+      [ -d "$CONDA_BASE" ] || die "找不到 conda 根目录：$CONDA_BASE"
     fi
   fi
   if [ -n "$MM_BIN" ]; then TOOL="$MM_BIN" TOOL_NAME=micromamba ROOT="$MAMBA_ROOT"
@@ -90,12 +90,17 @@ run_tool() {
   if [ "$TOOL_NAME" = micromamba ]; then "$TOOL" "$@" -r "$ROOT"; else "$TOOL" "$@"; fi
 }
 
-# 环境 $1 归哪个工具管：conda 根目录里的归 conda，其余归首选工具。
+# 两个工具共用环境登记文件。用目录身份比较，兼容软链接、末尾的 / 和大小写差异。
+is_base() {
+  [ "$1" -ef "$MAMBA_ROOT" ] || [ "$1" -ef "$MC_ROOT" ] || [ "$1" -ef "$CONDA_BASE" ]
+}
+
 env_tool() {
-  if [ -n "$CONDA_BIN" ]; then
-    case "$1" in "$CONDA_BASE" | "$CONDA_BASE"/*) echo conda; return 0 ;; esac
+  if [ -n "$CONDA_BIN" ] && { [ "$1" -ef "$CONDA_BASE" ] || [ "$(dirname "$1")" -ef "$CONDA_BASE/envs" ]; }; then
+    echo conda
+  else
+    echo "$TOOL_NAME"
   fi
-  echo "$TOOL_NAME"
 }
 
 # 对环境 $1 运行命令，用管这个环境的工具，如 run_in <环境路径> remove -y jupyterlab。
@@ -105,29 +110,126 @@ run_in() {
   if [ "$(env_tool "$prefix")" = conda ]; then "$CONDA_BIN" "$@" -p "$prefix"; else run_tool "$@" -p "$prefix"; fi
 }
 
-# 把全部环境的路径放进数组 ENVS，Micromamba 和 conda 列出的合在一起，去掉重复的。
-load_envs() {
-  local out="" p n dup
-  ENVS=()
-  if [ -n "$MM_BIN" ]; then out="$("$MM_BIN" env list --json -r "$MAMBA_ROOT" 2>/dev/null || true)"; fi
-  if [ -n "$CONDA_BIN" ]; then out="$out"$'\n'"$("$CONDA_BIN" env list --json 2>/dev/null || true)"; fi
+# 只取工具返回的指定路径数组。纯 Micromamba 环境可能还没有 Python 或 jq。
+# 不接受不完整的数组或无法识别的转义，解析失败不能当成没有环境。
+path_array() {
+  # conda 会把中文路径写成 Unicode 转义，用它自带的 Python 解码。
+  if [ -n "$CONDA_BASE" ] && [ -x "$CONDA_BASE/bin/python" ]; then
+    "$CONDA_BASE/bin/python" -I -c '
+import json, sys
+paths = json.load(sys.stdin)[sys.argv[1]]
+if not isinstance(paths, list):
+    sys.exit(1)
+for p in paths:
+    if not isinstance(p, str) or not p.startswith("/") or any(c in p for c in "\r\n\0"):
+        sys.exit(1)
+    print(p)
+' "$1"
+    return
+  fi
+  awk -v key="$1" '
+    { json = json $0 " " }
+    END {
+      if (json !~ /^[[:space:]]*\{/ || json !~ /\}[[:space:]]*$/ ||
+          !match(json, "\"" key "\"[[:space:]]*:[[:space:]]*\\[")) exit 1
+      s = substr(json, RSTART + RLENGTH)
+      sub(/^[[:space:]]*/, "", s)
+      if (s ~ /^\]/) exit 0
+      while (match(s, /^"\/[^"\\]*"/)) {
+        print substr(s, 2, RLENGTH - 2)
+        s = substr(s, RLENGTH + 1)
+        if (s ~ /^[[:space:]]*\]/) exit 0
+        if (!sub(/^[[:space:]]*,[[:space:]]*/, "", s)) exit 1
+      }
+      exit 1
+    }'
+}
+
+env_dirs() {
+  local info key
+  if [ "$1" = conda ]; then
+    key=envs_dirs
+    info="$("$CONDA_BIN" info --json)" || return 1
+  else
+    key="envs directories"
+    info="$("$MM_BIN" info --json -r "$MAMBA_ROOT")" || return 1
+  fi
+  path_array "$key" <<< "$info"
+}
+
+# pwd -P 解析软链接，但在不区分大小写的磁盘上，同一目录仍可能有多种写法。
+# 从用户主目录逐级检查到 /。无法确认时也不允许删除。
+can_delete_dir() {
+  local ancestor
+  ancestor="$(cd -P "$HOME" && pwd -P)" || return 1
+  while [ -n "$ancestor" ]; do
+    [ "$1" -ef "$ancestor" ] && return 1
+    ancestor="${ancestor%/*}"
+  done
+  [ ! "$1" -ef / ]
+}
+
+# 只删除已知环境目录下的独立环境。共享登记文件里也可能有另一套发行版的根目录。
+can_remove_env() {
+  local parent dirs d
+  is_base "$1" && return 1
+  can_delete_dir "$1" || return 1
+  [ -f "$1/conda-meta/history" ] && [ ! -d "$1/envs" ] && [ ! -L "$1" ] || return 1
+  parent="$(dirname "$1")"
+  dirs="$(env_dirs "$(env_tool "$1")")" || return 1
+  while IFS= read -r d; do
+    if [ "$parent" -ef "$d" ]; then return 0; fi
+  done <<< "$dirs"
+  return 1
+}
+
+remove_env() {
+  run_in "$1" env remove -y || die "没能删除环境 $1"
+  [ ! -e "$1/conda-meta/history" ] && [ ! -e "$1/bin/jupyter-lab" ] || die "环境 $1 仍然存在"
+}
+
+add_envs() {
+  local paths p n parent
+  paths="$(path_array envs <<< "$1")" || die "无法解析环境列表，已停止操作"
   while IFS= read -r p; do
     [ -d "$p" ] || continue
-    dup=no
+    parent="$(dirname "$p")"
+    case "$CONDA_TOOL" in
+      micromamba) if [ "$p" -ef "$MC_ROOT" ] || [ "$parent" -ef "$MC_ROOT/envs" ]; then continue; fi ;;
+      conda) if [ "$p" -ef "$MAMBA_ROOT" ] || [ "$parent" -ef "$MAMBA_ROOT/envs" ]; then continue; fi ;;
+    esac
     for ((n = 0; n < ${#ENVS[@]}; n++)); do
-      if [ "${ENVS[n]}" = "$p" ]; then dup=yes; fi
+      if [ "${ENVS[n]}" -ef "$p" ]; then continue 2; fi
     done
-    if [ "$dup" = no ]; then ENVS+=("$p"); fi
-  done <<< "$(sed -n 's/^ *"\(\/[^"]*\)",\{0,1\}$/\1/p' <<< "$out")"
+    ENVS+=("$p")
+  done <<< "$paths"
 }
 
-# 环境名：两个工具的根目录都叫 base，其余是目录名。
+load_envs() {
+  local out
+  ENVS=()
+  if [ -n "$MM_BIN" ]; then
+    out="$("$MM_BIN" env list --json -r "$MAMBA_ROOT")" || die "无法查询 Micromamba 环境列表"
+    add_envs "$out"
+  fi
+  if [ -n "$CONDA_BIN" ]; then
+    out="$("$CONDA_BIN" env list --json)" || die "无法查询 conda 环境列表"
+    add_envs "$out"
+  fi
+}
+
 env_name() {
-  if [ "$1" = "$ROOT" ] || [ "$1" = "$CONDA_BASE" ]; then echo base; else basename "$1"; fi
+  if is_base "$1"; then echo base; else basename "$1"; fi
 }
 
-# 判断 $1 是不是根目录（base 环境），base 不能整个删除。
-is_base() { [ "$1" = "$ROOT" ] || [ "$1" = "$CONDA_BASE" ]; }
+# 名字按文件系统的规则比较，避免在不区分大小写的卷上把 Jupyter 当成新环境。
+matches_env() {
+  case "$2" in
+    /*) [ "$1" -ef "$2" ] ;;
+    */* | . | ..) return 1 ;;
+    *) if is_base "$1"; then [ "$2" = base ]; else [ "$1" -ef "$(dirname "$1")/$2" ]; fi ;;
+  esac
+}
 
 # 按名字或完整路径找环境，路径放进 PREFIX，没找到时 PREFIX 为空。
 # Micromamba 和 conda 里可能有同名的环境，两边的根目录也都叫 base，
@@ -136,17 +238,14 @@ find_env() {
   local n hits=0
   PREFIX=""
   for ((n = 0; n < ${#ENVS[@]}; n++)); do
-    case "$1" in
-      /*) [ "${ENVS[n]}" = "${1%/}" ] || continue ;;
-      *) [ "$(env_name "${ENVS[n]}")" = "$1" ] || continue ;;
-    esac
+    matches_env "${ENVS[n]}" "$1" || continue
     hits=$((hits + 1))
     [ -n "$PREFIX" ] || PREFIX="${ENVS[n]}"
   done
   if [ "$hits" -gt 1 ]; then
     warn "有 $hits 个环境都叫 $1："
     for ((n = 0; n < ${#ENVS[@]}; n++)); do
-      if [ "$(env_name "${ENVS[n]}")" = "$1" ]; then msg "   ${ENVS[n]}"; fi
+      if matches_env "${ENVS[n]}" "$1"; then msg "   ${ENVS[n]}"; fi
     done
     die "分不清要用哪一个。在菜单里按编号选，或者把 $2 写成环境的完整路径"
   fi
@@ -224,7 +323,7 @@ installed() {
 
 # 删除内核 ----
 
-# 用 jupyter kernelspec remove 删除；找不到 jupyter 时直接删内核的目录，两者效果相同。
+# 只删除菜单里选中的用户内核。按名字调用 jupyter 会找到其他目录下的同名内核。
 uninstall() {
   local n choice answer name prefix ename in_list
   [ -t 0 ] || die "删除内核要在终端里运行并确认"
@@ -254,20 +353,17 @@ uninstall() {
   esac
 
   step "1. 删除内核"
-  if [ -n "${JUPYTER:-}" ]; then
-    "$JUPYTER" kernelspec remove -f "$name" > /dev/null 2>&1 || true
-  fi
-  # 没有 jupyter，或者它没删掉时，直接删目录。
   case "$name" in "" | . | .. | */*) die "内核名不合法：$name" ;; esac
+  [ -f "$KERNEL_DIR/$name/kernel.json" ] || die "找不到选中的内核：$name"
   rm -rf "${KERNEL_DIR:?}/$name"
   msg "   已删除内核 $name"
 
   # 只有 conda 工具管理的环境才问要不要删，base 不删。
   step "2. 内核对应的环境"
   in_list=no
-  if [ -n "$prefix" ] && [ -n "${TOOL:-}" ] && ! is_base "$prefix"; then
+  if [ -n "$prefix" ] && [ -n "${TOOL:-}" ] && can_remove_env "$prefix"; then
     for ((n = 0; n < ${#ENVS[@]}; n++)); do
-      if [ "${ENVS[n]}" = "$prefix" ]; then in_list=yes; fi
+      if [ "${ENVS[n]}" -ef "$prefix" ]; then in_list=yes; fi
     done
   fi
   if [ "$in_list" = no ]; then
@@ -277,7 +373,7 @@ uninstall() {
     read -r -p "# 连环境 ${ename}（${prefix}）一起删除吗？环境里的全部软件都会删除 [y/N] " answer || answer=""
     case "$answer" in
       y | Y)
-        run_in "$prefix" env remove -y > /dev/null || die "没能删除环境 ${ename}，原因见上方的输出"
+        remove_env "$prefix"
         msg "   已删除环境 $ename" ;;
       *) msg "   保留环境 $ename" ;;
     esac
@@ -288,6 +384,8 @@ uninstall() {
 }
 
 # 不认识的参数要报错：写错的 --uninstall 不能被当成注册。
+[ "$#" -le 1 ] || die "参数过多：$*"
+[ "$#" -eq 0 ] || [ -n "$1" ] || die "参数不能为空"
 case "${1:-}" in
   "") ;;
   --uninstall) uninstall; exit 0 ;;
@@ -332,6 +430,7 @@ if [ -z "$KERNEL_NAME" ] && [ -t 0 ]; then
   read -r -p "# 内核名，直接回车用 ${ENV_NAME}：" KERNEL_NAME || KERNEL_NAME=""
 fi
 [ -n "$KERNEL_NAME" ] || KERNEL_NAME="$ENV_NAME"
+case "$KERNEL_NAME" in . | ..) die "内核名不能是 . 或 .." ;; esac
 [[ "$KERNEL_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "内核名只能用字母、数字、点、下划线和短横线，现在是：$KERNEL_NAME"
 
 if [ -z "$KERNEL_DISPLAY" ] && [ -t 0 ]; then
@@ -362,5 +461,5 @@ fi
 # 6. 完成 ----
 title "内核 $KERNEL_NAME 注册完成"
 msg "位置：$KERNEL_DIR/$KERNEL_NAME"
-msg "重新打开 JupyterLab 的启动页，就能看到“${KERNEL_DISPLAY}”"
+msg "重新打开 JupyterLab 启动页后，选择内核 $KERNEL_DISPLAY"
 printf '#\n'

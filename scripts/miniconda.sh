@@ -65,6 +65,46 @@ append_once() {
 
 # 检查装没装 ----
 
+# 目录存在不能证明它属于本工具。检查部署时生成的文件。
+is_install_dir() {
+  [ -f "$MC_ROOT/conda-meta/history" ] &&
+    { [ -x "$CONDA" ] || [ -f "$MC_ROOT/etc/profile.d/conda.sh" ]; }
+}
+
+# pwd -P 解析软链接，但在不区分大小写的磁盘上，同一目录仍可能有多种写法。
+# 从用户主目录逐级检查到 /。无法确认时也不允许删除。
+can_delete_dir() {
+  local ancestor
+  ancestor="$(cd -P "$HOME" && pwd -P)" || return 1
+  while [ -n "$ancestor" ]; do
+    [ "$1" -ef "$ancestor" ] && return 1
+    ancestor="${ancestor%/*}"
+  done
+  [ ! "$1" -ef / ]
+}
+
+# 先验证两份配置里的标记，避免结束标记缺失时把后续个人设置一起删掉。
+check_uninstall() {
+  local dir f
+  if [ -e "$MC_ROOT" ] || [ -L "$MC_ROOT" ]; then
+    dir="$MC_ROOT"
+    while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+    if [ -L "$dir" ] || ! is_install_dir; then
+      die "无法确认 $MC_ROOT 是 Miniconda 的安装目录，已停止卸载"
+    fi
+    can_delete_dir "$dir" || die "不能删除用户目录或它的上级目录：$dir"
+  fi
+
+  for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
+    [ -f "$f" ] || continue
+    awk '
+      /^# >>> conda initialize >>>$/ { if (inside) exit 1; inside = 1 }
+      /^# <<< conda initialize <<<$/ { if (!inside) exit 1; inside = 0 }
+      END { if (inside) exit 1 }
+    ' "$f" || die "$f 里的 Miniconda 初始化标记不完整或无法读取，已停止卸载"
+  done
+}
+
 # 安装目录和初始化代码，有一样就算已安装。--status 和卸载都用它判断。
 # 初始化代码可能在 ~/.bash_profile（macOS）或 ~/.bashrc（Linux）里，找到的文件记在 INIT_FILES。
 installed() {
@@ -73,7 +113,7 @@ installed() {
   for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
     if grep -q '>>> conda initialize >>>' "$f" 2>/dev/null; then INIT_FILES="$INIT_FILES $f"; fi
   done
-  [ -d "$MC_ROOT" ] || [ -n "$INIT_FILES" ]
+  is_install_dir || [ -n "$INIT_FILES" ]
 }
 
 # 卸载 ----
@@ -83,7 +123,7 @@ installed() {
 # 不删 ~/.conda：Micromamba 也在里面的 environments.txt 登记环境。
 # 不删 ~/.biobubble.sh：它是工具箱的终端设置，biobubble 命令的 PATH 也靠它。
 uninstall() {
-  local answer envs_txt f rm_config=no log opts=(-y)
+  local answer envs_txt f tmp rm_config=no log opts=(-y)
   case "$MC_ROOT" in
     "" | / | "$HOME" | "$HOME/") die "MC_ROOT 不能是 ${MC_ROOT}，已停止卸载" ;;
   esac
@@ -94,6 +134,7 @@ uninstall() {
     exit 0
   fi
 
+  check_uninstall
   title "卸载 Miniconda"
   printf '#\n'
   # 只列出实际存在的东西。
@@ -138,14 +179,16 @@ uninstall() {
       "$CONDA" init --reverse --all > /dev/null
     else
       # conda 已经不在，用不了 init --reverse，就照它的做法删掉标记之间的代码块。
-      for f in $INIT_FILES; do
-        sed '/^# >>> conda initialize >>>$/,/^# <<< conda initialize <<<$/d' "$f" > "$f.tmp"
-        # 用 cat 写回，不用 mv：配置文件是指向别处的链接时，mv 会把链接换成普通文件。
-        cat "$f.tmp" > "$f"
-        rm -f "$f.tmp"
+      for f in "$HOME/.bash_profile" "$HOME/.bashrc"; do
+        grep -q '^# >>> conda initialize >>>$' "$f" 2>/dev/null || continue
+        tmp="$(mktemp)"
+        sed '/^# >>> conda initialize >>>$/,/^# <<< conda initialize <<<$/d' "$f" > "$tmp"
+        # 保留原配置文件的权限和软链接。
+        cat "$tmp" > "$f"
+        rm -f "$tmp"
       done
     fi
-    rm -rf "$MC_ROOT"
+    if [ -d "$MC_ROOT" ]; then rm -rf "$MC_ROOT"; fi
     # conda 在这个文件里登记环境位置，去掉已删除环境的记录。
     envs_txt="$HOME/.conda/environments.txt"
     if [ -f "$envs_txt" ]; then
@@ -170,6 +213,8 @@ uninstall() {
 }
 
 # 不认识的参数要报错：写错的 --uninstall 不能被当成安装。
+[ "$#" -le 1 ] || die "参数过多：$*"
+[ "$#" -eq 0 ] || [ -n "$1" ] || die "参数不能为空"
 case "${1:-}" in
   "") ;;
   --uninstall) uninstall; exit 0 ;;
@@ -325,7 +370,14 @@ step "4. 安装新版 bash"
 # 再在 ~/.local/bin 里建链接，让 PATH 先找到它。
 # 登录 shell 不指向它，以后删掉或重装 Miniconda，终端照样能打开。
 if [ "$NEED_BASH" = yes ] && [ ! -x "$NEW_BASH" ]; then
-  "$CONDA" create -y -q -n bash bash > /dev/null
+  # 已有同名目录时，create -y 会覆盖原环境。只在刚创建的空目录里安装。
+  bash_env="$MC_ROOT/envs/bash"
+  mkdir -p "$MC_ROOT/envs"
+  mkdir "$bash_env" || die "不能新建 $bash_env，已停止安装 Bash，原目录保留"
+  if ! "$CONDA" create -y -q -p "$bash_env" bash > /dev/null; then
+    rmdir "$bash_env" 2>/dev/null || true
+    die "没能在 $bash_env 安装 Bash"
+  fi
 fi
 
 if [ -x "$NEW_BASH" ]; then
